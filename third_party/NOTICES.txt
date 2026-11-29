@@ -1,0 +1,52 @@
+NativeOverlays-authored code and documentation (except the shader below):
+Copyright (c) 2026 fallchildren.
+GPL-3.0-or-later WITH the Modding Exception AND GPL-3.0 Linking Exception
+(with Corresponding Source). Earlier MIT grants are not revoked.
+
+The adapted layer.hlsl shader and its additions are LGPL-2.1. Its source is
+included as editable HLSL, with upstream revision and modification notices.
+Other components retain their licences and copyrights. This consolidated notice
+does not relicense them or include any consumer content.
+
+CORRESPONDING SOURCE
+The public release tag identified above provides the matching source, build
+scripts and pinned dependencies. Check out that tag and run:
+
+    git submodule update --init --recursive
+
+Use the release tag rather than a moving development branch. GitHub's automatic
+ZIP may omit submodule contents; a recursive clone retrieves them. The matching
+source must remain publicly accessible to recipients. No separate source archive
+is necessary. Proprietary game files and System Library sources are not bundled.
+
+COMPONENTS
+
+CommonLibF4 and commonlib-shared:
+https://github.com/libxse/commonlibf4
+https://github.com/libxse/commonlib-shared
+GPL-3.0-or-later with the modding/linking exceptions reproduced below. Identical
+GPL and exception texts are included once. CommonLibF4's original MIT attribution
+is also reproduced below.
+
+spdlog: https://github.com/gabime/spdlog (MIT).
+Bundled fmt: https://github.com/fmtlib/fmt (MIT).
+The runtime uses SPDLOG_USE_STD_FORMAT, not bundled fmt code. The fmt source
+attribution is retained for the sources supplied with spdlog.
+
+Microsoft DDS texture loader: https://github.com/microsoft/DirectXTK (MIT).
+Vendored as native/src/DDSTextureLoader11.cpp and DDSTextureLoader11.h.
+
+MinHook/Hacker Disassembler Engine: https://github.com/TsudaKageyu/minhook
+(BSD-style notices).
+
+Toadstorm RainyGlassShader: https://github.com/toadstorm/RainyGlassShader
+Revision: a9f08a4242dbfcf5f74a20cec3b2319feaaf686b (LGPL-2.1).
+Runtime shader: F4SE/Plugins/NativeOverlays/layer.hlsl.
+Shared maps: NativeOverlays/glass-fx/toadstorm-droplets.dds and
+NativeOverlays/glass-fx/toadstorm-rivulets.dds. The DDS maps are conversions of
+upstream data; source maps and provenance are retained in the source tree.
+No Unity runtime is distributed. The original notice and provenance follow.
+Paths in those records refer to the source checkout, not the runtime ZIP.
+
+FULL LICENCE, EXCEPTION AND NOTICE TEXTS
+The following sections are labelled with their source-repository filenames.

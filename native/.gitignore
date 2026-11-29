@@ -1,0 +1,5 @@
+# Native compiler/linker outputs.
+/build/
+*.obj
+*.pdb
+*.ilk

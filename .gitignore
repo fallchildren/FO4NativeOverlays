@@ -1,0 +1,28 @@
+# Generated builds, scripts and release archives (same policy as MuffledHelmets).
+/build/
+*.pex
+*.7z
+*.zip
+*.tar.gz
+
+# Downloaded build tools/SDKs; linked libraries are tracked as gitlinks.
+/.toolchain/
+
+# Private project notes, local investigation/art tools and Nexus page draft.
+/internal/
+/tools/
+/nexus
+
+# Python/test/editor caches.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.swp
+*~
+
+# Loose root-level reference images are not framework source/runtime assets.
+# Do not ignore images under Data/ or third_party/: shared rain inputs belong there.
+/*.jpg
+/*.jpeg
+/*.png
+/*.webp

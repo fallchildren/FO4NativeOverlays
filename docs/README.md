@@ -1,0 +1,42 @@
+# NativeOverlays — documentation for mod authors
+
+These pages describe using NativeOverlays from an independent Fallout 4 mod.
+The framework supplies rendering and native sampling; your mod supplies its
+content and gameplay policy.
+
+## Start here
+
+1. [Integration](integration.md): dependency/version guard, script header,
+   instance creation and recreation after loading.
+2. [Overlay format](overlay-format.md): schema-1 JSON and DDS layer definitions.
+3. [Papyrus API](api.md): the complete 28-function contract.
+
+## Authoring and behaviour
+
+| Reference | Covers |
+| --- | --- |
+| [Instances](instances.md) | Ownership, lifetime, draw order and definition replacement |
+| [Materials and lighting](materials.md) | Normal/material channels, local rig and engine lighting |
+| [Glass, rain and breath](effects.md) | Aperture masks, shared rain maps, weather permissions and condensation |
+| [Motion](motion.md) | Root/named profiles, attachment and comfort controls |
+| [Timelines](timelines.md) | Per-layer opacity keyframes |
+| [Transitions](transitions.md) | Instance fades and caller-managed release/cross-fades |
+| [Textures and resources](resources.md) | DDS bounds, readiness, cache/reload semantics and errors |
+| [Automatic night vision](night-vision.md) | Supported sources and additional exact identities |
+| [Runtime settings](settings.md) | Startup settings, defaults and diagnostics |
+
+The authoritative typed declarations are in
+[`NativeOverlays.psc`](../scripts/Source/NativeOverlays.psc). The machine-readable
+[`api-v1.json`](api-v1.json) records function signatures/defaults; it is not a
+separate runtime version or capability API.
+
+## Compatibility and scope
+
+The 1.0.0 contract uses definition schema 1 and settings schema 1. Check the
+installed plugin through F4SE before any framework call, as shown in the
+[integration guide](integration.md). A successful request is not GPU readiness.
+
+The supported target is Fallout 4 1.11.240, F4SE 0.7.9 and its matching Address
+Library. Other runtime/platform combinations are not certified. Text rendering,
+a public C++ provider API, native equipment detection, automatic consumer
+visibility rules and arbitrary effect stacks are not part of this contract.

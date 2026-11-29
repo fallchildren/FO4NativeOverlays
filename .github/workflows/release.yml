@@ -1,0 +1,49 @@
+name: release
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full clang-19 llvm-19 g++ make curl python3 wine64 xvfb xauth cabextract
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang-cl
+          sudo ln -sf /usr/bin/llvm-lib-19 /usr/local/bin/llvm-lib
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release package
+        env:
+          VERSION: ${{ github.ref_name }}
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/tree/${{ github.ref_name }}
+        run: xvfb-run -a make ACCEPT_MS_LICENSE=1 package VERSION="$VERSION" SOURCE_URL="$SOURCE_URL"
+
+      # Nexus short unique file ID: CvRyicEJ5
+      - name: Upload to Nexus Mods
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: "8480841"
+          filename: build/NativeOverlays-${{ github.ref_name }}.zip
+          version: ${{ github.ref_name }}
+          display_name: NativeOverlays
+          category: main
+          archive_existing_version: false
+          primary_mod_manager_download: true
+          allow_mod_manager_download: true
+          update_mod_version: true
+          mod_id: "4943507469680"

@@ -1,0 +1,12 @@
+[submodule "native/extern/commonlibf4"]
+	path = native/extern/commonlibf4
+	url = https://github.com/libxse/commonlibf4
+	shallow = true
+[submodule "native/extern/spdlog"]
+	path = native/extern/spdlog
+	url = https://github.com/gabime/spdlog
+	shallow = true
+[submodule "native/extern/minhook"]
+	path = native/extern/minhook
+	url = https://github.com/TsudaKageyu/minhook
+	shallow = true

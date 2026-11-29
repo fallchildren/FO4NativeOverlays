@@ -1,0 +1,361 @@
+// Host regression tests for the same CPU worker, validation, upload policy and
+// atomic resource-set commit used by Renderer. No D3D/game/display claims.
+#include "../native/src/LoadRetry.h"
+#include "../native/src/TextureWorker.h"
+#include <atomic>
+#include <chrono>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+
+namespace
+{
+int failures = 0;
+void Check(bool ok, const char *name)
+{
+	std::cout << (ok ? "  PASS  " : "  FAIL  ") << name << '\n';
+	failures += !ok;
+}
+template <class F> bool Wait(F &&fn)
+{
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (std::chrono::steady_clock::now() < end)
+	{
+		if (fn())
+			return true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return false;
+}
+void Put(std::vector<std::uint8_t> &v, std::size_t offset, std::uint32_t value)
+{
+	std::memcpy(v.data() + offset, &value, 4);
+}
+std::vector<std::uint8_t> DDS(unsigned w = 4, unsigned h = 4, unsigned mips = 1, unsigned block = 16)
+{
+	std::size_t size = 128;
+	for (unsigned i = 0, x = w, y = h; i < mips; ++i, x = std::max(1u, x / 2), y = std::max(1u, y / 2))
+		size += std::size_t((x + 3) / 4) * ((y + 3) / 4) * block;
+	std::vector<std::uint8_t> v(size);
+	Put(v, 0, 0x20534444);
+	Put(v, 4, 124);
+	Put(v, 12, h);
+	Put(v, 16, w);
+	Put(v, 28, mips);
+	Put(v, 76, 32);
+	Put(v, 80, 4);
+	Put(v, 84, block == 8 ? 0x31495441 : 0x32495441);
+	return v;
+}
+void Save(const std::filesystem::path &p, const std::vector<std::uint8_t> &v)
+{
+	std::ofstream f(p, std::ios::binary);
+	f.write(reinterpret_cast<const char *>(v.data()), v.size());
+	if (!f)
+		throw std::runtime_error("fixture write failed");
+}
+struct Scratch
+{
+	std::filesystem::path path =
+		std::filesystem::temp_directory_path() / ("ovl-resources-" + std::to_string(std::random_device{}()));
+	Scratch() { std::filesystem::create_directory(path); }
+	~Scratch()
+	{
+		std::error_code ec;
+		std::filesystem::remove_all(path, ec);
+	}
+};
+void Headers()
+{
+	std::cout << "DDS validation and allocation accounting\n";
+	ovl::DDSInfo info;
+	std::string error;
+	auto v = DDS(8, 4, 4);
+	Check(ovl::InspectDDS(v, info, error) && info.width == 8 && info.height == 4 && info.mips == 4 &&
+			  info.gpuBytes == 80,
+		  "BC5 includes every mip and 4x4 minimum block");
+	Check(ovl::InspectDDS(DDS(8, 4, 4, 8), info, error) && info.gpuBytes == 40,
+		  "BC4 has half the BC5 footprint");
+	auto bad = v;
+	bad.pop_back();
+	Check(!ovl::InspectDDS(bad, info, error), "truncated final mip rejected");
+	bad = v;
+	Put(bad, 28, 99);
+	Check(!ovl::InspectDDS(bad, info, error), "impossible mip count rejected");
+	bad = v;
+	Put(bad, 16, 0xffffffff);
+	Check(!ovl::InspectDDS(bad, info, error), "oversized dimensions rejected without arithmetic overflow");
+	bad = v;
+	Put(bad, 112, 0x200);
+	Check(!ovl::InspectDDS(bad, info, error), "legacy cube rejected");
+	bad = v;
+	Put(bad, 24, 2);
+	Check(!ovl::InspectDDS(bad, info, error), "legacy volume rejected");
+	auto dx = v;
+	dx.insert(dx.begin() + 128, 20, 0);
+	Put(dx, 84, 0x30315844);
+	Put(dx, 128, 83);
+	Put(dx, 132, 3);
+	Put(dx, 140, 1);
+	Check(ovl::InspectDDS(dx, info, error) && info.gpuBytes == 80, "DX10 single BC5 texture accepted");
+	bad = dx;
+	Put(bad, 140, 2);
+	Check(!ovl::InspectDDS(bad, info, error), "DX10 arrays rejected");
+	bad = dx;
+	Put(bad, 136, 4);
+	Check(!ovl::InspectDDS(bad, info, error), "DX10 cubes rejected");
+	bad = dx;
+	Put(bad, 128, 0xffffffff);
+	Check(!ovl::InspectDDS(bad, info, error), "unknown DXGI format rejected");
+	bad = dx;
+	bad.resize(140);
+	Check(!ovl::InspectDDS(bad, info, error), "truncated extended header rejected");
+	std::mt19937 random(521);
+	bool safe = true;
+	for (int i = 0; i < 10000; ++i)
+	{
+		bad = dx;
+		for (int j = 0; j < 4; ++j)
+			Put(bad, (random() % 37) * 4, random());
+		if (ovl::InspectDDS(bad, info, error))
+			safe &= info.gpuBytes <= bad.size() && info.width <= 16384 && info.height <= 16384;
+	}
+	Check(safe, "10,000 mutated headers remain allocation-bounded");
+}
+void Budgets()
+{
+	std::cout << "GPU submission policy (no real GPU)\n";
+	ovl::UploadBudget b;
+	Check(b.Allows(20 * 1024 * 1024, 100), "one indivisible oversized upload can make progress");
+	b.Used(20 * 1024 * 1024);
+	Check(!b.Allows(1, 0), "no second upload after oversized first upload");
+	b = {};
+	b.Used(4 * 1024 * 1024);
+	Check(b.Allows(4 * 1024 * 1024, 1), "second upload can exactly fill 8 MiB budget");
+	Check(!b.Allows(4 * 1024 * 1024 + 1, 1), "second upload cannot exceed byte budget");
+	Check(!b.Allows(1, 2), "elapsed 2 ms prevents additional uploads");
+	b.Used(1);
+	Check(!b.Allows(1, 0), "at most two GPU creations per submission");
+}
+void AtomicSets()
+{
+	std::cout << "Atomic material/overlay resource sets\n";
+	using Ptr = std::shared_ptr<int>;
+	struct Layer
+	{
+		bool loaded{};
+		Ptr texture, normalMap, materialMap, stagedTexture, stagedNormal, stagedMaterial;
+		ovl::LoadRetry retry;
+	};
+	auto pointer = [](int v) { return std::make_shared<int>(v); };
+	std::vector<Layer> layers(2);
+	for (auto &l : layers)
+	{
+		l.texture = pointer(1);
+		l.normalMap = pointer(2);
+		l.materialMap = pointer(3);
+		l.stagedTexture = pointer(4);
+		l.stagedNormal = pointer(5);
+		l.stagedMaterial = pointer(6);
+	}
+	layers[0].loaded = true;
+	Check(!ovl::CommitPreparedTextures(layers) && *layers[0].texture == 1 && *layers[1].materialMap == 3,
+		  "incomplete replacement retains every old layer and data map");
+	for (int i = 0; i < 3; ++i)
+		layers[1].retry.Failed(i * 2);
+	Check(layers[1].retry.Exhausted() && !ovl::CommitPreparedTextures(layers) && *layers[0].texture == 1,
+		  "corrupt required map cannot partially replace ready overlay");
+	layers[1].retry = {};
+	layers[1].loaded = true;
+	Check(ovl::CommitPreparedTextures(layers) && *layers[0].texture == 4 && *layers[1].normalMap == 5 &&
+			  *layers[1].materialMap == 6,
+		  "all complete layers commit together");
+	Check(!layers[0].stagedTexture && ovl::CommitPreparedTextures(layers) && *layers[0].texture == 4,
+		  "completed set is idempotent on later frames");
+	layers.clear();
+	Check(!ovl::CommitPreparedTextures(layers), "empty set never activates an overlay");
+}
+void RealFiles()
+{
+	std::cout << "Async filesystem preparation\n";
+	Scratch scratch;
+	ovl::TextureWorker worker;
+	const auto path = scratch.path / "good.dds";
+	Save(path, DDS(8, 4, 4));
+	auto ticket = worker.Request(path.string());
+	Check(ticket && Wait([&] { return bool(worker.Peek(ticket)); }), "worker prepares DDS asynchronously");
+	auto result = worker.Peek(ticket);
+	Check(result && result->error.empty() && result->data.size() == 208 && result->info.gpuBytes == 80,
+		  "prepared file carries validated bytes and exact allocation size");
+	const auto stamp = result ? result->stamp : std::filesystem::file_time_type{};
+	worker.Retire(ticket);
+	result.reset();
+	ticket = worker.Request(path.string(), true, stamp);
+	Wait([&] { return bool(worker.Peek(ticket)); });
+	result = worker.Peek(ticket);
+	Check(result && result->unchanged && result->data.empty(),
+		  "timestamp cache validation happens on worker without re-reading payload");
+	worker.Retire(ticket);
+	result.reset();
+	Save(path, DDS(4, 4));
+	std::filesystem::last_write_time(path, stamp + std::chrono::seconds(2));
+	ticket = worker.Request(path.string(), true, stamp);
+	Wait([&] { return bool(worker.Peek(ticket)); });
+	result = worker.Peek(ticket);
+	Check(result && !result->unchanged && result->error.empty() && result->info.gpuBytes == 16,
+		  "changed timestamp triggers fresh preparation");
+	worker.Retire(ticket);
+	result.reset();
+	ticket = worker.Request((scratch.path / "missing.dds").string());
+	Wait([&] { return bool(worker.Peek(ticket)); });
+	result = worker.Peek(ticket);
+	Check(result && !result->error.empty() && result->data.empty(),
+		  "missing file publishes error, not a drawable resource");
+	worker.Retire(ticket);
+	result.reset();
+	auto bad = DDS();
+	bad.resize(512 * 1024);
+	Put(bad, 0, 0);
+	Save(path, bad);
+	ticket = worker.Request(path.string());
+	Wait([&] { return bool(worker.Peek(ticket)); });
+	result = worker.Peek(ticket);
+	Check(result && !result->error.empty() && result->data.capacity() == 0,
+		  "invalid file releases allocation as well as logical byte count");
+	worker.Retire(ticket);
+	result.reset();
+	std::filesystem::resize_file(path, ovl::TextureWorker::maxFileBytes + 1);
+	ticket = worker.Request(path.string());
+	Wait([&] { return bool(worker.Peek(ticket)); });
+	result = worker.Peek(ticket);
+	Check(result && !result->error.empty() && result->data.empty(),
+		  "oversized file rejected before allocation/read");
+	worker.Retire(ticket);
+	Check(worker.GetStats().jobs == 0 && worker.GetStats().bytes == 0,
+		  "consumed/failed tickets leave no queued memory");
+}
+void Races()
+{
+	std::cout << "Lifecycle cancellation and backpressure\n";
+	std::atomic_bool entered = false, release = false;
+	ovl::TextureWorker worker(
+		[&](const std::string &name)
+		{
+			if (name == "old")
+			{
+				entered = true;
+				while (!release.load())
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			auto result = std::make_shared<ovl::PreparedTexture>();
+			result->data.resize(32);
+			return result;
+		});
+	const auto old = worker.Request("old");
+	const bool running = Wait([&] { return entered.load(); });
+	worker.CancelAll();
+	const auto fresh = worker.Request("new");
+	release = true;
+	Check(running && fresh > old && Wait([&] { return bool(worker.Peek(fresh)); }) && !worker.Peek(old),
+		  "load/new-game reset cannot publish stale in-flight result into new generation");
+	worker.Retire(fresh);
+	const auto orphan = worker.Request("released-instance");
+	worker.Retire(orphan);
+	Check(Wait([&] { return worker.GetStats().jobs == 0; }) && !worker.Peek(orphan),
+		  "released ticket cannot later publish a result");
+	for (int i = 0; i < 200; ++i)
+	{
+		const auto id = worker.Request("rapid-equip");
+		if (i % 2)
+			worker.Retire(id);
+		else
+			worker.CancelAll();
+	}
+	worker.CancelAll();
+	Check(worker.GetStats().jobs == 0 && worker.GetStats().bytes == 0,
+		  "rapid equip/release/reset leaves no published or queued results");
+	worker.Stop();
+	Check(!worker.Request("after-stop"), "worker shutdown rejects later requests");
+
+	std::atomic_bool gate = false;
+	ovl::TextureWorker bounded(
+		[&](const std::string &)
+		{
+			while (!gate.load())
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			auto r = std::make_shared<ovl::PreparedTexture>();
+			r->data.resize(1024 * 1024);
+			return r;
+		});
+	std::vector<std::uint64_t> ids;
+	for (std::size_t i = 0; i < ovl::TextureWorker::maxJobs; ++i)
+		ids.push_back(bounded.Request("bounded"));
+	const bool full = !bounded.Request("overflow");
+	gate = true;
+	Check(full && ids.front() && ids.back(), "pending plus completed jobs share strict 64-ticket bound");
+	Check(Wait([&] { return bounded.GetStats().ready == 64; }) &&
+			  bounded.GetStats().bytes == ovl::TextureWorker::maxReadyBytes,
+		  "CPU published bytes stay at 64 MiB ceiling");
+	bounded.CancelAll();
+	Check(bounded.GetStats().jobs == 0 && bounded.GetStats().bytes == 0,
+		  "session reset releases full ready queue without GPU work");
+
+	std::atomic_int prepares=0;
+	ovl::TextureWorker pressure([&](const std::string& name) {
+		auto r=std::make_shared<ovl::PreparedTexture>();
+		r->data.resize((name=="large" ? 32u : 24u)*1024*1024);
+		++prepares;
+		return r;
+	});
+	const auto a=pressure.Request("small"), b=pressure.Request("small"), c=pressure.Request("large");
+	Check(Wait([&]{return prepares.load()==3 && pressure.GetStats().ready==2;}) &&
+		!pressure.Peek(c) && pressure.GetStats().bytes==48u*1024*1024,
+		"in-flight result waits for CPU byte capacity without publishing over budget");
+	pressure.Retire(a);
+	Check(Wait([&]{return bool(pressure.Peek(c));}) && pressure.GetStats().bytes==56u*1024*1024,
+		"consumption wakes capacity-blocked publisher");
+	pressure.Retire(b);pressure.Retire(c);
+	pressure.Request("small");pressure.Request("small");const auto stale=pressure.Request("large");
+	const bool blocked=Wait([&]{return prepares.load()==6 && pressure.GetStats().ready==2;});
+	pressure.CancelAll();const auto next=pressure.Request("small");
+	Check(blocked && Wait([&]{return bool(pressure.Peek(next));}) && !pressure.Peek(stale),
+		"session cancellation wakes and discards capacity-blocked stale publication");
+	pressure.CancelAll();
+}
+} // namespace
+int main(int argc, char **argv)
+{
+	try
+	{
+		Headers();
+		Budgets();
+		AtomicSets();
+		RealFiles();
+		Races();
+		if (argc > 1)
+		{
+			std::cout << "Package DDS worker audit\n";
+			ovl::TextureWorker worker;
+			unsigned count = 0;
+			for (const auto &entry : std::filesystem::directory_iterator(argv[1]))
+				if (entry.path().extension() == ".dds")
+				{
+					const auto id = worker.Request(entry.path().string());
+					const bool ready = Wait([&] { return bool(worker.Peek(id)); });
+					auto r = worker.Peek(id);
+					Check(ready && r && r->error.empty(), entry.path().filename().string().c_str());
+					worker.Retire(id);
+					++count;
+				}
+			const auto expected = argc > 2 ? std::stoul(argv[2]) : 10u;
+			Check(count > 0 && count == expected, "expected package DDS count passes real CPU preparation");
+		}
+	}
+	catch (const std::exception &e)
+	{
+		std::cerr << e.what() << '\n';
+		++failures;
+	}
+	std::cout << (failures ? "FAILED" : "OK") << " (" << failures << " failures)\n";
+	return failures ? 1 : 0;
+}

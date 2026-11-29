@@ -1,0 +1,15 @@
+Toadstorm RainyGlassShader
+https://github.com/toadstorm/RainyGlassShader
+Revision a9f08a4242dbfcf5f74a20cec3b2319feaaf686b
+Copyright (c) Toadstorm. Licensed LGPL-2.1; see LICENSE.
+
+NativeOverlays contains a modified, non-Unity HLSL adaptation of the shader
+math and uses the repository's droplet/rivulet data maps. It replaces Unity's
+GrabPass with an existing private pre-HUD scene copy and integrates the visor
+aperture, tint, weather permission, exposure/persistence and diagnostics.
+The original ShaderLab sources remain under shaders/; textures are lossless
+8-bit conversions of the repository's 16-bit TIFFs (see provenance.json).
+
+The rest of NativeOverlays is not relicensed by this notice. The adapted shader
+source is distributed in native/src/shaders/layer.hlsl; users may modify and
+relink it under LGPL-2.1 terms. No Unity runtime code is included.

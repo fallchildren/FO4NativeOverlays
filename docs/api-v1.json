@@ -1,0 +1,452 @@
+{
+  "GetVersion": {
+    "return": "string",
+    "parameters": []
+  },
+  "CreateInstance": {
+    "return": "int",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "aspath",
+        "default": null
+      }
+    ]
+  },
+  "ReleaseInstance": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceVisible": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "bool",
+        "name": "abvisible",
+        "default": null
+      }
+    ]
+  },
+  "FadeInstanceOpacity": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "aftarget",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afseconds",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceBreathEnabled": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "bool",
+        "name": "abenabled",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceRainEnabled": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "bool",
+        "name": "abenabled",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceRainExposure": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afexposure",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceLightColor": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aislot",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afred",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afgreen",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afblue",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceInteriorAmbient": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afred",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afgreen",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afblue",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceAutoLighting": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "bool",
+        "name": "abenabled",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceParam": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aislot",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afvalue",
+        "default": null
+      }
+    ]
+  },
+  "RestartInstanceTimeline": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "ailayer",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceOrder": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aiorder",
+        "default": null
+      }
+    ]
+  },
+  "GetInstanceOrder": {
+    "return": "int",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "GetInstanceState": {
+    "return": "string",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "ReloadInstance": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "aspath",
+        "default": "\"\""
+      }
+    ]
+  },
+  "GetInstancePath": {
+    "return": "string",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "GetInstanceRequestedPath": {
+    "return": "string",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "GetInstanceReloadState": {
+    "return": "string",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "GetInstanceLastError": {
+    "return": "string",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "DescribeInstance": {
+    "return": "string",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      }
+    ]
+  },
+  "SetMotionIntensity": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "float",
+        "name": "afintensity",
+        "default": null
+      }
+    ]
+  },
+  "GetMotionIntensity": {
+    "return": "float",
+    "parameters": []
+  },
+  "ResetMotion": {
+    "return": "bool",
+    "parameters": []
+  },
+  "ReloadTextures": {
+    "return": "bool",
+    "parameters": []
+  },
+  "SetProfilingEnabled": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "bool",
+        "name": "abenabled",
+        "default": null
+      }
+    ]
+  },
+  "GetProfilingStats": {
+    "return": "string",
+    "parameters": []
+  }
+}

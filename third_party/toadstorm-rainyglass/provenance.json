@@ -1,0 +1,45 @@
+{
+  "repository": "https://github.com/toadstorm/RainyGlassShader",
+  "revision": "a9f08a4242dbfcf5f74a20cec3b2319feaaf686b",
+  "license": "LGPL-2.1",
+  "shaderFiles": [
+    "shaders/RainScrollerShader.shader",
+    "shaders/RainScrollerMobile.shader"
+  ],
+  "textures": {
+    "droplets": {
+      "sourceSha256": "639f754d5403ce4b76f547384a3153829cf4cf491812320aad81905dcb38cfdc",
+      "pngSha256": "f6a6979a4a21bf2b702357606185907263b1e3ce0c0c23d9672129a006f8de4f",
+      "channels": [
+        8691,
+        12292,
+        40,
+        0
+      ],
+      "max": [
+        57693,
+        58989,
+        65510,
+        65242
+      ]
+    },
+    "rivulets": {
+      "sourceSha256": "31da251d78d6716aa0171d8ba43b6c5408e1b256eb9ab1764e8d041e8f78baf8",
+      "pngSha256": "9c3b60019b63d8041f78ba3a5fd1f2a698d3f2875b1dd9966bc42a9e7700c573",
+      "channels": [
+        22152,
+        28437,
+        27257,
+        29887
+      ],
+      "max": [
+        43510,
+        39883,
+        38726,
+        35861
+      ]
+    }
+  },
+  "conversion": "16-bit TIFF RGBA -> 8-bit PNG by integer /257; no tone/gamma mapping; linear data maps.",
+  "notes": "Original ShaderLab/Amplify source retained. Native HLSL is an adaptation, not the Unity shader verbatim."
+}

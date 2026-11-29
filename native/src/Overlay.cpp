@@ -1,0 +1,374 @@
+#include "Overlay.h"
+
+#include "Json.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <string_view>
+#include <initializer_list>
+
+namespace ovl
+{
+	namespace
+	{
+		std::string Lower(std::string s)
+		{
+			std::transform(s.begin(), s.end(), s.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return s;
+		}
+	}
+
+	bool ParseAnchor(const std::string& text, Anchor& out) noexcept
+	{
+		const std::string v = Lower(text);
+		if (v == "fill") {
+			out = Anchor::Fill;
+		} else if (v == "fit") {
+			out = Anchor::Fit;
+		} else if (v == "cover") {
+			out = Anchor::Cover;
+		} else if (v == "bottom-left") {
+			out = Anchor::BottomLeft;
+		} else if (v == "bottom-right") {
+			out = Anchor::BottomRight;
+		} else if (v == "top-left") {
+			out = Anchor::TopLeft;
+		} else if (v == "top-right") {
+			out = Anchor::TopRight;
+		} else if (v == "center") {
+			out = Anchor::Center;
+		} else {
+			return false;
+		}
+		return true;
+	}
+
+	bool ParseBlend(const std::string& text, Blend& out) noexcept
+	{
+		const std::string v = Lower(text);
+		if (v == "normal") {
+			out = Blend::Normal;
+		} else if (v == "additive" || v == "add") {
+			out = Blend::Additive;
+		} else {
+			return false;
+		}
+		return true;
+	}
+
+	namespace
+	{
+		// Reject the definition as a whole; silently skipping one bad layer
+		// would violate atomic replacement and can expose the wrong coverage.
+		struct ParseContext
+		{
+			std::string& error;
+
+			bool Fail(const std::string& message)
+			{
+				error = message;
+				return false;
+			}
+		};
+
+		bool ParseLightVector(const json::Value& node, const char* key, LightRGB& out,
+			bool direction, ParseContext& ctx)
+		{
+			const auto* value = node.Find(key);
+			if (!value) return true;
+			if (!value->IsArray() || value->AsArray().size() != 3)
+				return ctx.Fail(std::string("interiorLighting ") + key + " requires three numbers");
+			LightRGB result{};
+			for (int i=0; i<3; ++i) {
+				const auto& element = value->AsArray()[i];
+				if (!element.IsNumber() || !std::isfinite(element.AsFloat()))
+					return ctx.Fail("interiorLighting vectors must contain finite numbers");
+				result[i] = direction ? element.AsFloat() : std::clamp(element.AsFloat(), 0.0f, 4.0f);
+			}
+			if (direction) {
+				const double length = std::sqrt(double(result[0])*result[0] + double(result[1])*result[1] + double(result[2])*result[2]);
+				if (length < 1e-6) return ctx.Fail("interior light direction must not be zero");
+				for (auto& v : result) v = static_cast<float>(v / length);
+			}
+			out = result;
+			return true;
+		}
+
+		bool NumericFields(const json::Value& node, std::initializer_list<const char*> keys, ParseContext& ctx)
+		{
+			for(const auto* key:keys)if(const auto* v=node.Find(key);v && (!v->IsNumber() || !std::isfinite(v->AsFloat())))
+				return ctx.Fail(std::string(key)+" must be finite numeric");
+			return true;
+		}
+		bool BooleanFields(const json::Value& node, std::initializer_list<const char*> keys, ParseContext& ctx)
+		{
+			for(const auto* key:keys)if(const auto* v=node.Find(key);v && !v->IsBool())return ctx.Fail(std::string(key)+" must be boolean");
+			return true;
+		}
+		bool SafeText(const std::string& value, std::size_t max)
+		{ return value.size()<=max && std::none_of(value.begin(),value.end(),[](unsigned char c){return c<32;}); }
+		bool StringArray(const json::Value& node, const char* key, std::vector<std::string>& out, ParseContext& ctx)
+		{
+			const auto* value=node.Find(key);if(!value)return true;
+			if(!value->IsArray() || value->AsArray().size()>64)return ctx.Fail(std::string(key)+" requires at most 64 strings");
+			for(const auto& v:value->AsArray()) {
+				if(!v.IsString() || !SafeText(v.AsString(),128))return ctx.Fail(std::string(key)+" requires bounded strings without controls");
+				out.push_back(v.AsString());
+			}
+			return true;
+		}
+		bool ParseMotion(const json::Value& node, Motion& m, ParseContext& ctx)
+		{
+			if(!node.IsObject())return ctx.Fail("motion profile must be an object");
+			if(!NumericFields(node,{"locomotionGain","accelerationGain","landingGain","rollGain","maxRoll","gain","maxOffset","turnLag","sprintBob","hitKick","fireKick"},ctx))return false;
+			m.locomotionGain = std::clamp(node.GetFloat("locomotionGain", m.locomotionGain), 0.0f, 0.02f);
+			m.accelerationGain = std::clamp(node.GetFloat("accelerationGain", m.accelerationGain), 0.0f, 1.0f);
+			m.landingGain = std::clamp(node.GetFloat("landingGain", m.landingGain), 0.0f, 1.0f);
+			m.rollGain = std::clamp(node.GetFloat("rollGain", m.rollGain), 0.0f, 0.1f);
+			m.maxRoll = std::clamp(node.GetFloat("maxRoll", m.maxRoll), 0.0f, 0.05f);
+			m.gain = std::clamp(node.GetFloat("gain", m.gain), 0.0f, 0.1f);
+			m.maxOffset = std::clamp(node.GetFloat("maxOffset", m.maxOffset), 0.0f, 0.05f);
+			m.turnLag = std::clamp(node.GetFloat("turnLag", m.turnLag), 0.0f, 2.0f);
+			m.sprintBob = node.GetFloat("sprintBob", m.sprintBob);
+			m.hitKick = node.GetFloat("hitKick", m.hitKick);
+			m.fireKick = node.GetFloat("fireKick", m.fireKick);
+			return true;
+		}
+
+		bool ParseLayer(const json::Value& node, Layer& out, ParseContext& ctx)
+		{
+			for(const auto* key:{"texture","normalMap","materialMap","motionGroup"})if(const auto* v=node.Find(key)) {
+				if(!v->IsString() || !SafeText(v->AsString(),key==std::string_view("motionGroup") ? 128 : 1024))return ctx.Fail(std::string(key)+" must be a bounded string without control characters");
+			}
+			if(!NumericFields(node,{"normalStrength","roughness","depth","opacity"},ctx) || !BooleanFields(node,{"scriptTint","lighting","oversized"},ctx))return false;
+			out.texture = node.GetString("texture");
+			out.motionGroup = node.GetString("motionGroup");
+			out.normalMap = node.GetString("normalMap");
+			if (const auto* material = node.Find("materialMap"); material && !material->IsString())
+				return ctx.Fail("materialMap must be a string");
+			out.materialMap = node.GetString("materialMap");
+			if (!out.materialMap.empty() && out.normalMap.empty())
+				return ctx.Fail("materialMap requires normalMap");
+			out.normalStrength = node.GetFloat("normalStrength", 1.0f);
+			out.roughness = node.GetFloat("roughness", 0.7f);
+			if (!std::isfinite(out.normalStrength) || !std::isfinite(out.roughness))
+				return ctx.Fail("normalStrength and roughness must be finite");
+			out.normalStrength = std::clamp(out.normalStrength, 0.0f, 4.0f);
+			out.roughness = std::clamp(out.roughness, 0.04f, 1.0f);
+			if (const auto* breath = node.Find("breath")) {
+				if (!breath->IsObject()) return ctx.Fail("breath must be an object");
+				if(!NumericFields(*breath,{"maxOpacity"},ctx) || !BooleanFields(*breath,{"enabled"},ctx))return false;
+				out.breath = breath->GetBool("enabled", true);
+				out.breathMaxOpacity = breath->GetFloat("maxOpacity", 0.12f);
+				if (!std::isfinite(out.breathMaxOpacity)) return ctx.Fail("breath maxOpacity must be finite");
+				out.breathMaxOpacity = std::clamp(out.breathMaxOpacity, 0.0f, 0.3f);
+			}
+			if (const auto* glass=node.Find("glass")) {
+				if(!glass->IsObject()) return ctx.Fail("glass must be an object");
+				out.glass.enabled=true;
+				for(const auto* field:{"tintStrength","rainStrength","refractionPixels"})
+					if(const auto* v=glass->Find(field);v && (!v->IsNumber() || !std::isfinite(v->AsFloat())))
+						return ctx.Fail("glass fields must be finite numbers");
+				out.glass.tintStrength=std::clamp(glass->GetFloat("tintStrength",.22f),0.f,1.f);
+				out.glass.rainStrength=std::clamp(glass->GetFloat("rainStrength",1),0.f,1.f);
+				out.glass.refractionPixels=std::clamp(glass->GetFloat("refractionPixels",3),0.f,8.f);
+				for(const auto* key:{"dropletsMap","rivuletsMap"})if(const auto* v=glass->Find(key);v && (!v->IsString() || !SafeText(v->AsString(),1024)))
+					return ctx.Fail(std::string(key)+" must be a bounded string without control characters");
+				out.glass.dropletsMap=glass->GetString("dropletsMap");
+				out.glass.rivuletsMap=glass->GetString("rivuletsMap");
+				if(out.glass.dropletsMap.empty()!=out.glass.rivuletsMap.empty())
+					return ctx.Fail("glass dropletsMap and rivuletsMap must be supplied together");
+			}
+			if (out.texture.empty()) {
+				return ctx.Fail("layer is missing \"texture\"");
+			}
+
+			const std::string anchor = node.GetString("anchor", "fill");
+			if (!ParseAnchor(anchor, out.anchor)) {
+				return ctx.Fail("unknown anchor \"" + anchor + "\"");
+			}
+
+			const std::string blend = node.GetString("blend", "normal");
+			if (!ParseBlend(blend, out.blend)) {
+				return ctx.Fail("unknown blend \"" + blend + "\"");
+			}
+
+			out.depth = node.GetFloat("depth", 1.0f);
+			// Depth is a parallax multiplier. Negative depth would move the layer
+			// against the camera, which is never wanted, so clamp.
+			out.depth = std::clamp(out.depth, 0.0f, 4.0f);
+
+			out.opacity = std::clamp(node.GetFloat("opacity", 1.0f), 0.0f, 1.0f);
+			out.scriptTint = node.GetBool("scriptTint", false);
+			out.lighting = node.GetBool("lighting", false);
+			out.oversized = node.GetBool("oversized", true);
+			if(out.glass.enabled && (out.breath || out.lighting || !out.normalMap.empty() || !out.materialMap.empty() || out.blend!=Blend::Normal))
+				return ctx.Fail("glass requires a dedicated unlit normal-blend aperture layer, not breath/material lighting");
+			if (const auto* timeline = node.Find("opacityTimeline")) {
+				if (!timeline->IsObject()) return ctx.Fail("opacityTimeline must be an object");
+				const auto* keys = timeline->Find("keys");
+				if (!keys || !keys->IsArray() || keys->AsArray().empty() || keys->AsArray().size() > 128)
+					return ctx.Fail("opacityTimeline requires 1..128 keyframes");
+				if(!BooleanFields(*timeline,{"loop"},ctx))return false;
+				out.opacityTimeline.loop = timeline->GetBool("loop", false);
+				const auto easing = timeline->GetString("easing", "smooth");
+				if (easing != "smooth" && easing != "linear") return ctx.Fail("unknown timeline easing");
+				out.opacityTimeline.smooth = easing == "smooth";
+				float previous = -1.0f;
+				for (const auto& key : keys->AsArray()) {
+					if (!key.IsObject() || !key.Find("time") || !key.Find("value") ||
+						!key.Find("time")->IsNumber() || !key.Find("value")->IsNumber())
+						return ctx.Fail("timeline key requires numeric time and value");
+					const float time = key.GetFloat("time", -1);
+					const float value = key.GetFloat("value", 1);
+					if (!std::isfinite(time) || time < 0 || time > 3600 || time <= previous || !std::isfinite(value))
+						return ctx.Fail("timeline times must be finite, increasing and within 0..3600 seconds");
+					if (out.opacityTimeline.keys.empty() && time != 0)
+						return ctx.Fail("timeline first key must start at zero");
+					out.opacityTimeline.keys.push_back({time, std::clamp(value, 0.0f, 1.0f)});
+					previous = time;
+				}
+				if (out.opacityTimeline.loop && previous <= 0)
+					return ctx.Fail("looping timeline needs positive duration");
+			}
+
+			return true;
+		}
+	}
+
+	bool ParseOverlay(const std::string& text, OverlayDefinition& out, std::string& error)
+	{
+		error.clear();
+		out = OverlayDefinition{};
+
+		std::string jsonError;
+		const json::Value root = json::Value::Parse(text, jsonError);
+		if (!jsonError.empty()) {
+			error = jsonError;
+			return false;
+		}
+		if (!root.IsObject()) {
+			error = "root is not an object";
+			return false;
+		}
+
+		ParseContext ctx{ error };
+
+		if(const auto* version=root.Find("schemaVersion");version && (!version->IsNumber() || version->AsDouble()!=1))return ctx.Fail("unsupported schemaVersion; only version 1 is supported");
+		if(const auto* name=root.Find("name");name && (!name->IsString() || !SafeText(name->AsString(),256)))return ctx.Fail("name must be a bounded string without control characters");
+		out.name = root.GetString("name");
+
+		if (const auto* match = root.Find("match")) {
+			if(!match->IsObject())return ctx.Fail("match must be an object");
+			for(const auto* key:{"keyword","form","modelPath"})if(const auto* v=match->Find(key);v && (!v->IsString() || !SafeText(v->AsString(),1024)))return ctx.Fail("match fields must be bounded strings without controls");
+			out.match.keyword = match->GetString("keyword");
+			out.match.form = match->GetString("form");
+			out.match.modelPath = match->GetString("modelPath");
+		}
+
+		if (const auto* when = root.Find("when")) {
+			if(!when->IsObject())return ctx.Fail("when must be an object");
+			if(!BooleanFields(*when,{"firstPerson","thirdPerson"},ctx) || !StringArray(*when,"hideIn",out.when.hideIn,ctx))return false;
+			out.when.firstPerson = when->GetBool("firstPerson", true);
+			out.when.thirdPerson = when->GetBool("thirdPerson", false);
+
+		}
+
+		if (const auto* env = root.Find("environmentLighting")) {
+			if (!env->IsObject()) return ctx.Fail("environmentLighting must be an object");
+			auto& config = out.environmentLighting;
+			if (const auto* enabled = env->Find("enabled")) {
+				if (!enabled->IsBool()) return ctx.Fail("environmentLighting enabled must be boolean");
+				config.enabled = enabled->AsBool();
+			}
+			if (const auto* source = env->Find("source"); source && (!source->IsString() || source->AsString() != "actor"))
+				return ctx.Fail("environmentLighting source must be actor");
+			const auto* dark = env->Find("rawDark");
+			const auto* bright = env->Find("rawBright");
+			if (dark || bright || config.enabled) {
+				if (!dark || !bright || !dark->IsNumber() || !bright->IsNumber())
+					return ctx.Fail("environmentLighting requires numeric rawDark and rawBright");
+				config.rawDark = dark->AsFloat(); config.rawBright = bright->AsFloat();
+				if (!std::isfinite(config.rawDark) || !std::isfinite(config.rawBright) ||
+					config.rawDark < 0 || config.rawBright <= config.rawDark)
+					return ctx.Fail("environmentLighting requires 0 <= rawDark < rawBright, finite");
+				config.configured = true;
+			}
+			auto scalar = [&](const char* key, float& target, float lo, float hi) {
+				if (const auto* v = env->Find(key)) {
+					if (!v->IsNumber() || !std::isfinite(v->AsFloat()))
+						return ctx.Fail(std::string("environmentLighting ") + key + " must be finite numeric");
+					target = std::clamp(v->AsFloat(),lo,hi);
+				}
+				return true;
+			};
+			if (!scalar("minGain",config.minGain,0,4) || !scalar("maxGain",config.maxGain,0,4) ||
+				!scalar("fallbackGain",config.fallbackGain,0,4) || !scalar("adaptation",config.adaptation,.05f,10)) return false;
+			if (config.maxGain < config.minGain) return ctx.Fail("environmentLighting maxGain must be >= minGain");
+		}
+
+		if (const auto* rig = root.Find("interiorLighting")) {
+			if (!rig->IsObject()) return ctx.Fail("interiorLighting must be an object");
+			if (!ParseLightVector(*rig, "ambient", out.interiorLighting.ambient, false, ctx)) return false;
+			if (const auto* lights = rig->Find("lights")) {
+				if (!lights->IsArray() || lights->AsArray().size() != 2)
+					return ctx.Fail("interiorLighting lights requires exactly two light objects");
+				for (int i=0; i<2; ++i) {
+					const auto& light = lights->AsArray()[i];
+					if (!light.IsObject()) return ctx.Fail("interior light must be an object");
+					if (!ParseLightVector(light, "direction", out.interiorLighting.lights[i].direction, true, ctx) ||
+						!ParseLightVector(light, "color", out.interiorLighting.lights[i].color, false, ctx)) return false;
+				}
+			}
+		}
+
+		if (const auto* motion = root.Find("motion"))
+			if(!ParseMotion(*motion,out.motion,ctx))return false;
+
+		if (const auto* groups = root.Find("motionGroups")) {
+			if (!groups->IsObject() || groups->AsObject().size() > 16)
+				return ctx.Fail("motionGroups must be an object with at most 16 entries");
+			for (const auto& [name, node] : groups->AsObject()) {
+				if (name.empty() || !SafeText(name,128) || !node.IsObject())
+					return ctx.Fail("motionGroups requires nonempty names and object profiles");
+				auto profile=out.motion;
+				if(!ParseMotion(node,profile,ctx))return false;
+				out.motionGroups.emplace(name, profile);
+			}
+		}
+
+		if(!StringArray(root,"effects",out.effects,ctx))return false;
+
+		const auto* layers = root.Find("layers");
+		if (!layers || !layers->IsArray()) {
+			error = "missing \"layers\" array";
+			return false;
+		}
+
+		if(layers->AsArray().size()>kMaxDefinitionLayers)return ctx.Fail("definition exceeds 32 layers");
+		for (const auto& node : layers->AsArray()) {
+			if (!node.IsObject()) {
+				error = "\"layers\" must contain objects";
+				return false;
+			}
+			Layer layer;
+			if (!ParseLayer(node, layer, ctx)) {
+				return false;
+			}
+			if(layer.glass.enabled && !out.layers.empty())
+				return ctx.Fail("glass must be the first layer; only one glass composite per definition");
+			if (!layer.motionGroup.empty() && !out.motionGroups.contains(layer.motionGroup))
+				return ctx.Fail("unknown motionGroup \"" + layer.motionGroup + "\"");
+			out.layers.push_back(std::move(layer));
+		}
+
+		if (out.layers.empty()) {
+			error = "\"layers\" is empty";
+			return false;
+		}
+
+		return true;
+	}
+}

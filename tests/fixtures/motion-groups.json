@@ -1,0 +1,52 @@
+{
+  "name": "motion-groups-parser-fixture",
+  "motion": {
+    "turnLag": 0.18,
+    "gain": 0.012,
+    "maxOffset": 0.025,
+    "rollGain": 0.025,
+    "maxRoll": 0.035,
+    "locomotionGain": 0.008
+  },
+  "motionGroups": {
+    "glass": {},
+    "rim": { "gain": 0.004, "rollGain": 0.006, "locomotionGain": 0.003 }
+  },
+  "layers": [
+    {
+      "texture": "lens.dds",
+      "anchor": "fill",
+      "depth": 0.75,
+      "motionGroup": "glass",
+      "scriptTint": true,
+      "opacityTimeline": {
+        "loop": true,
+        "easing": "smooth",
+        "keys": [
+          { "time": 0.0, "value": 0.65 },
+          { "time": 2.0, "value": 1.0 },
+          { "time": 4.0, "value": 0.65 }
+        ]
+      }
+    },
+    {
+      "texture": "grime.dds",
+      "anchor": "fill",
+      "depth": 0.75,
+      "motionGroup": "glass"
+    },
+    {
+      "texture": "frame.dds",
+      "anchor": "fill",
+      "depth": 0.3,
+      "motionGroup": "rim",
+      "lighting": true
+    },
+    {
+      "texture": "vignette.dds",
+      "anchor": "fill",
+      "depth": 0.0,
+      "oversized": false
+    }
+  ]
+}
