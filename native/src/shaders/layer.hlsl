@@ -265,7 +265,8 @@ float4 GlassComposite(VSOut i, float aperture)
 	float3 background = sceneColour.Sample(sample, sourceUV).rgb;
 	if (params.x < 0.5) background = SrgbToLinear(saturate(background));
 	float3 result = max(background, 0.0) * transmission;
-	result += gloss * 0.10 * lerp(0.35, 1.0, saturate(wet.z));
+	// Reflections need illumination: no artificial highlight floor in darkness.
+	result += gloss * 0.10 * saturate(wet.z);
 	if (params.x < 0.5) result = LinearToSrgb(result);
 	return float4(max(result, 0.0) * mask, mask); // captured world was graded once already
 }
