@@ -64,6 +64,22 @@ Shared maps and their animation are provided by the framework. Your mod does not
 need to copy the shader or bundle duplicate rain resources. A JSON `effects`
 string such as `rain_droplets` does not enable this capability.
 
+The shared maps are 2048×2048 **RGBA8_UNORM**, with 12 mip levels. They preserve
+all top-level source PNG texels without BC3 block-compression error; this is an
+encoding improvement, not extra source resolution/detail. All four channels are
+packed data, filtered independently with linear BOX averages in a float working
+chain—no sRGB conversion, alpha premultiplication or normal renormalization.
+The pair uses about **42.67 MiB**, versus 10.67 MiB for the former BC3 pair (about
+32 MiB more format/mip payload, not a measured driver-VRAM figure). Rain tiling,
+scale, animation and weather/shelter policy are unchanged.
+
+Source authoring only: install NumPy and Pillow, then run
+`python3 scripts/generate_rain_maps.py` from the repository root. Add `--check`
+to verify exact reproduction without writing files. Normal builds package the
+committed DDS files and do not need these Python modules. Upstream sources,
+LGPL-2.1 attribution and conversion details remain under
+`third_party/toadstorm-rainyglass/`.
+
 ## Condensation
 
 Use one dedicated carrier layer, not a breath capability on every surface:

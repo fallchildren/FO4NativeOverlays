@@ -7,8 +7,11 @@ NativeOverlays contains a modified, non-Unity HLSL adaptation of the shader
 math and uses the repository's droplet/rivulet data maps. It replaces Unity's
 GrabPass with an existing private pre-HUD scene copy and integrates the visor
 aperture, tint, weather permission, exposure/persistence and diagnostics.
-The original ShaderLab sources remain under shaders/; textures are lossless
-8-bit conversions of the repository's 16-bit TIFFs (see provenance.json).
+The original ShaderLab sources remain under shaders/; source PNGs are 8-bit
+conversions of the repository's 16-bit TIFFs (see provenance.json). Runtime DDS
+maps retain those PNG texels without block compression. Their full mip chains
+use independent-channel linear BOX averages, not alpha-premultiplied or sRGB
+filtering. Reproduction: scripts/generate_rain_maps.py in the matching source.
 
 The rest of NativeOverlays is not relicensed by this notice. The adapted shader
 source is distributed in native/src/shaders/layer.hlsl; users may modify and

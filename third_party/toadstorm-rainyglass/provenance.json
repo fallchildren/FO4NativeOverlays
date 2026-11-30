@@ -40,6 +40,19 @@
       ]
     }
   },
+  "runtimeDDS": {
+    "format": "R8G8B8A8_UNORM",
+    "dimensions": [2048, 2048],
+    "mipLevels": 12,
+    "bytesPerMap": 22369748,
+    "encoding": "Uncompressed legacy DDS with RGBA byte masks; top-level source PNG texels preserved exactly. No additional source detail or resolution is claimed.",
+    "mipFilter": "Independent-channel linear BOX averages in a float32 working chain; round to UNORM8 per level without feeding quantized results back into the chain. No sRGB filtering, alpha premultiplication, sharpening or normal renormalization.",
+    "sourcePixelsSha256": {
+      "droplets": "ef62e4abb4970961df36cf6ac8b00bc78ffc37f3258f689640d8c5dcd82dfbc5",
+      "rivulets": "5c0390c533063c921dd65d49c9ad8a8c5aa9eaf0b62f92e5c59846d1d8fb99d0"
+    },
+    "generator": "scripts/generate_rain_maps.py"
+  },
   "conversion": "16-bit TIFF RGBA -> 8-bit PNG by integer /257; no tone/gamma mapping; linear data maps.",
   "notes": "Original ShaderLab/Amplify source retained. Native HLSL is an adaptation, not the Unity shader verbatim."
 }
