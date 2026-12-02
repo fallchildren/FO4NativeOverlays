@@ -1,5 +1,6 @@
 #pragma once
 #include "DirectionalLighting.h"
+#include "MaterialLighting.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,15 +22,20 @@ inline constexpr float kEnvironmentAmbientDecode=2.2f;
 struct EnvironmentPointLight {
 	LightVector position{}, color{}, falloff{0,1,2}; // world pos; linear rgb; x=constant,y=scalar,z=exponent
 	float radius{}, specular{};
+	std::uint64_t diagnosticID{}; // opaque candidate identity; never dereferenced
 };
 
 struct EnvironmentLightingSample {
 	LightCameraSample camera;
+	MaterialProjection projection; // optional; invalid disables scene reflection only
 	LightVector eye{}, sunRay{}, sunColor{};
 	// Channel c is pow(max(0, dot(row[c].xyz, Nworld) + row[c].w), 2.2).
 	float ambient[3][4]{};
 	std::array<EnvironmentPointLight,kEnvironmentLights> lights{};
-	std::uint32_t frame{}, engineFrame{}, lightCount{}, scanned{}, rejected{};
+	std::uint32_t frame{}, engineFrame{}, lightCount{}, scanned{}, rejected{}, eligible{};
+	// Invalid data, shape, inactive, room/portal/strict scope, source flags,
+	// negligible influence. Counts cover this candidate list, not all lights.
+	std::array<std::uint32_t,6> lightRejected{};
 	double timestamp{};
 	bool valid{}, sunValid{}, localsValid{};
 	const char* status{"unavailable"};
@@ -216,38 +222,43 @@ void ReadEnvironmentLights(Read&& read,const void* node,EngineLightTypes types,
 	if(!read(node,0x158,&data,8) || !read(node,0x160,&capacity,4) || !read(node,0x168,&count,4))return;
 	if(count>1024 || count>capacity || (count && !data))return;
 	std::array<float,kEnvironmentLights> scores{};
+	const auto reject=[&](unsigned reason){++s.rejected;++s.lightRejected[reason];};
 	for(std::uint32_t i=0;i<count;++i) {
 		++s.scanned;
 		std::uintptr_t light{};
-		if(!read(reinterpret_cast<void*>(data),i*8,&light,8) || !light) {++s.rejected;continue;}
+		if(!read(reinterpret_cast<void*>(data),i*8,&light,8) || !light) {reject(0);continue;}
 		std::uintptr_t lightVt{};
-		if(!read(reinterpret_cast<void*>(light),0,&lightVt,8) || lightVt!=types.bsLight) {++s.rejected;continue;}
+		if(!read(reinterpret_cast<void*>(light),0,&lightVt,8) || lightVt!=types.bsLight) {reject(0);continue;}
 		std::uint32_t shape{}, cull{};
 		float fade{};
 		std::uint32_t rooms{}, portals{};
 		unsigned char strict{};
-		if(!read(reinterpret_cast<void*>(light),0x180,&shape,4) || shape!=2 ||
-			!read(reinterpret_cast<void*>(light),0x18,&cull,4) || cull==255 ||
-			!read(reinterpret_cast<void*>(light),0x10,&fade,4) || !std::isfinite(fade) || fade<=0 || fade>1 ||
-			!read(reinterpret_cast<void*>(light),0x100,&rooms,4) || rooms ||
-			!read(reinterpret_cast<void*>(light),0x118,&portals,4) || portals ||
-			!read(reinterpret_cast<void*>(light),0x173,&strict,1) || strict) {++s.rejected;continue;}
+		if(!read(reinterpret_cast<void*>(light),0x180,&shape,4)) {reject(0);continue;}
+		if(shape!=2) {reject(1);continue;}
+		if(!read(reinterpret_cast<void*>(light),0x18,&cull,4) ||
+			!read(reinterpret_cast<void*>(light),0x10,&fade,4) || !std::isfinite(fade) || fade>1) {reject(0);continue;}
+		if(cull==255 || fade<=0) {reject(2);continue;}
+		if(!read(reinterpret_cast<void*>(light),0x100,&rooms,4) ||
+			!read(reinterpret_cast<void*>(light),0x118,&portals,4) ||
+			!read(reinterpret_cast<void*>(light),0x173,&strict,1)) {reject(0);continue;}
+		if(rooms || portals || strict) {reject(3);continue;}
 		unsigned char specular{};
 		std::uintptr_t source{};
 		if(!read(reinterpret_cast<void*>(light),0x178,&specular,1) || specular>1 ||
-			!read(reinterpret_cast<void*>(light),0xb8,&source,8) || !source) {++s.rejected;continue;}
+			!read(reinterpret_cast<void*>(light),0xb8,&source,8) || !source) {reject(0);continue;}
 		std::uintptr_t sourceVt{};
 		if(!read(reinterpret_cast<void*>(source),0,&sourceVt,8) ||
-			(sourceVt!=types.source && sourceVt!=types.sourcePoint)) {++s.rejected;continue;}
-		EnvironmentPointLight p{};
+			(sourceVt!=types.source && sourceVt!=types.sourcePoint)) {reject(0);continue;}
+		EnvironmentPointLight p{};p.diagnosticID=static_cast<std::uint64_t>(light);
 		std::uint32_t flags{};
 		float raw[3]{}, dimmer{};
-		if(!read(reinterpret_cast<void*>(source),0x108,&flags,4) || (flags&1) ||
-			!read(reinterpret_cast<void*>(source),0xa0,p.position.data(),12) || !FiniteRange(p.position.data(),3,-1e7f,1e7f) ||
+		if(!read(reinterpret_cast<void*>(source),0x108,&flags,4)) {reject(0);continue;}
+		if(flags&1) {reject(4);continue;}
+		if(!read(reinterpret_cast<void*>(source),0xa0,p.position.data(),12) || !FiniteRange(p.position.data(),3,-1e7f,1e7f) ||
 			!read(reinterpret_cast<void*>(source),0x12c,raw,12) || !FiniteRange(raw,3,-16,16) ||
 			!read(reinterpret_cast<void*>(source),0x138,&p.radius,4) || !std::isfinite(p.radius) || p.radius<=0 || p.radius>1e6 ||
 			!read(reinterpret_cast<void*>(source),0x144,&dimmer,4) || !std::isfinite(dimmer) || dimmer<0 || dimmer>8 ||
-			!read(reinterpret_cast<void*>(source),0x170,p.falloff.data(),12) || !FiniteRange(p.falloff.data(),3,0,64)) {++s.rejected;continue;}
+			!read(reinterpret_cast<void*>(source),0x170,p.falloff.data(),12) || !FiniteRange(p.falloff.data(),3,0,64)) {reject(0);continue;}
 		float distance2=0,brightness=0;
 		for(int c=0;c<3;++c) {
 			const float delta=p.position[c]-s.eye[c];
@@ -257,7 +268,8 @@ void ReadEnvironmentLights(Read&& read,const void* node,EngineLightTypes types,
 		}
 		p.specular=static_cast<float>(specular);
 		const float score=brightness*EnvironmentFalloff(std::sqrt(distance2),p.radius,p.falloff);
-		if(!std::isfinite(score) || score<=1e-5f) {++s.rejected;continue;}
+		if(!std::isfinite(score) || score<=1e-5f) {reject(5);continue;}
+		++s.eligible;
 		unsigned slot=0;
 		for(unsigned j=1;j<kEnvironmentLights;++j)if(scores[j]<scores[slot])slot=j;
 		if(score>scores[slot]) {scores[slot]=score;s.lights[slot]=p;}
@@ -282,6 +294,10 @@ EnvironmentLightingSample ReadEnvironmentFrame(Read&& read,EngineLightTypes type
 	if(!s.camera.valid) {s.status="camera-unavailable";return s;}
 	const void* camera=reinterpret_cast<const void*>(types.camera);
 	if(!read(camera,0xa0,s.eye.data(),12) || !FiniteRange(s.eye.data(),3,-1e7f,1e7f)) {s.status="invalid-eye";return s;}
+	// NiCamera::worldToCam (0x120, CommonLib's verified NiCamera layout).
+	// Do not reject valid lighting if projection is unavailable or unsupported.
+	float clip[4][4]{};
+	if(read(camera,0x120,clip,sizeof(clip)))s.projection=BuildMaterialProjection(s.camera.rows,clip);
 	if(!ReadEnvironmentAmbient(read,reinterpret_cast<const void*>(types.state),s.ambient)) {s.status="ambient-unavailable";return s;}
 	s.valid=true;
 	s.status="ambient";

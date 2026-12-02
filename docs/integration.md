@@ -43,8 +43,8 @@ other plugins, consumer files, or a separately managed NV source list.
 
 `NativeOverlays.GetVersion()` cannot safely detect a missing or older plugin.
 First call F4SE's `GetPluginVersion("NativeOverlays")`; absent returns -1.
-For the 28-function baseline, accept packed versions **>=16777216 and <33554432**
-(1.0.0.0 through compatible 1.x releases). See [version packing](api.md).
+For the 28-function baseline with material ABI3, accept packed versions
+**>=33554432 and <50331648** (2.0.0.0 through compatible 2.x releases). See [version packing](api.md).
 
 The following belongs in a player `ReferenceAlias` script or an equivalent bridge
 that receives player-load events. Its `ApplyOverlayPolicy` entry point is called
@@ -58,7 +58,7 @@ Int Handle = 0
 
 Bool Function FrameworkAvailable()
     Int version = F4SE.GetPluginVersion("NativeOverlays")
-    Return version >= 16777216 && version < 33554432
+    Return version >= 33554432 && version < 50331648
 EndFunction
 
 Event OnPlayerLoadGame()

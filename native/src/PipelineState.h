@@ -40,7 +40,7 @@ class PipelineState
 		c->GSGetShader(&_gs.object, _gs.classes.data(), &_gs.count);
 		c->HSGetShader(&_hs.object, _hs.classes.data(), &_hs.count);
 		c->DSGetShader(&_ds.object, _ds.classes.data(), &_ds.count);
-		c->PSGetShaderResources(0, 4, _srvs.data());
+		c->PSGetShaderResources(0, 5, _srvs.data());
 		c->PSGetSamplers(0, 1, &_sampler);
 		c->PSGetConstantBuffers(0, 1, _pscb[0].GetAddressOf());
 		c->PSGetConstantBuffers(1, 1, _pscb[1].GetAddressOf());
@@ -93,7 +93,7 @@ class PipelineState
 		_c->GSSetShader(_gs.object.Get(), _gs.classes.data(), _gs.count);
 		_c->HSSetShader(_hs.object.Get(), _hs.classes.data(), _hs.count);
 		_c->DSSetShader(_ds.object.Get(), _ds.classes.data(), _ds.count);
-		_c->PSSetShaderResources(0, 4, _srvs.data());
+		_c->PSSetShaderResources(0, 5, _srvs.data());
 		_c->PSSetSamplers(0, 1, _sampler.GetAddressOf());
 		ID3D11Buffer* psBuffers[3]{ _pscb[0].Get(), _pscb[1].Get(), _pscb[2].Get() };
 		_c->PSSetConstantBuffers(0, 3, psBuffers);
@@ -114,7 +114,7 @@ class PipelineState
 	std::array<ID3D11RenderTargetView *, 8> _rtvs{};
 	std::array<ID3D11UnorderedAccessView *, 64> _uavs{};
 	UINT _uavCount{};
-	std::array<ID3D11ShaderResourceView *, 4> _srvs{};
+	std::array<ID3D11ShaderResourceView *, 5> _srvs{};
 	std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> _viewports{};
 	UINT _viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
 	Microsoft::WRL::ComPtr<ID3D11DepthStencilView> _dsv;

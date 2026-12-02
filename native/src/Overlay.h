@@ -11,6 +11,7 @@
 #include "Timeline.h"
 #include "Lighting.h"
 #include "EnvironmentLight.h"
+#include "DirectionalVisibility.h"
 
 namespace ovl
 {
@@ -47,7 +48,9 @@ namespace ovl
 	{
 		std::string texture;
 		std::string normalMap; // optional linear RGB XYZ DDS, +Y up
-		std::string materialMap; // optional linear R roughness; requires normalMap
+		std::string materialMap; // linear R roughness / G specular / RGBA B metallic A visibility; requires normalMap
+		DirectionalVisibility directionalVisibility; // optional tagged material atlas, not ambient AO
+		float minimumAmbient{}; // optional artistic readability floor, linear 0..0.1
 		float normalStrength{ 1.0f };
 		float roughness{ 0.7f };
 		bool breath{ false }; // eligibility, independent of per-instance permission
@@ -106,6 +109,7 @@ namespace ovl
 		Motion motion;
 		InteriorLighting interiorLighting;
 		EnvironmentLightConfig environmentLighting;
+		float referenceHorizontalFov{}; // 0: screen locked; explicit 20..160 degree near-eye reference
 		std::map<std::string, Motion> motionGroups;
 		std::vector<std::string> effects;
 

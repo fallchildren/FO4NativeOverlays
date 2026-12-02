@@ -28,7 +28,7 @@ PSC_HEADERS ?= $(ROOT)/scripts/Source
 PSC_FLAGS ?= $(BUILD)/native-api.flg
 PSC := scripts/Source/NativeOverlays.psc
 PEX := $(BUILD)/scripts/NativeOverlays.pex
-TESTS := logic resources hardening sunlight directional environment nightvision nv_evaluation_parser settings
+TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry
 HOST_TESTS := $(addprefix $(BUILD)/test_,$(TESTS))
 HOST_FLAGS := -std=c++20 -pthread -Wall -Wextra -O1
 HEADERS := $(wildcard native/src/*.h)
@@ -122,6 +122,10 @@ $(BUILD)/test_settings: tests/test_settings.cpp native/src/Settings.cpp native/s
 	@mkdir -p $(BUILD)
 	$(CXX) $(HOST_FLAGS) -o $@ tests/test_settings.cpp native/src/Settings.cpp native/src/Json.cpp
 
+$(BUILD)/test_material_diagnostics: tests/test_material_diagnostics.cpp native/src/MaterialDiagnostics.cpp native/src/Json.cpp $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(HOST_FLAGS) -o $@ tests/test_material_diagnostics.cpp native/src/MaterialDiagnostics.cpp native/src/Json.cpp
+
 $(BUILD)/test_%: tests/test_%.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(HOST_FLAGS) -o $@ $<
@@ -180,7 +184,7 @@ check-shaders: toolchain $(D3DCOMPILER)
 	    flags+=(/imsvc "$(TOOLCHAIN)/xwin/$$dir"); \
 	  done; \
 	  objects=(); \
-	  for src in tests/check_shader_d3d.cpp native/src/Json.cpp native/src/Overlay.cpp native/src/DDSTextureLoader11.cpp; do \
+	  for src in tests/check_shader_d3d.cpp native/src/Json.cpp native/src/Overlay.cpp native/src/DDSTextureLoader11.cpp native/src/MaterialScene.cpp; do \
 	    obj="$(BUILD)/shader-check/$$(basename "$${src%.cpp}").obj"; \
 	    clang-cl "$${flags[@]}" /c "$$src" "/Fo$$obj"; objects+=("$$obj"); \
 	  done; \
@@ -192,6 +196,19 @@ check-shaders: toolchain $(D3DCOMPILER)
 	    d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib advapi32.lib; \
 	  cp "$(D3DCOMPILER)" "$(BUILD)/shader-check/d3dcompiler_47.dll"; \
 	  WINEDLLOVERRIDES=d3dcompiler_47=n WINEDEBUG="$${WINEDEBUG:--all}" wine $(BUILD)/shader-check/check_shader_d3d.exe --compile-only
+
+# Production scene capture + real HLSL against synthetic directional radiance.
+check-material-lighting: check-shaders
+	@set -euo pipefail; \
+	  flags=(--target=x86_64-pc-windows-msvc /std:c++latest /MT /EHsc /O2 /W3 /DNOMINMAX /DWIN32_LEAN_AND_MEAN -Wno-msvc-not-found -Wno-pragma-pack -Wno-unknown-pragmas); \
+	  for dir in crt/include sdk/include/ucrt sdk/include/um sdk/include/shared sdk/include/winrt; do flags+=(/imsvc "$(TOOLCHAIN)/xwin/$$dir"); done; \
+	  clang-cl "$${flags[@]}" /c tests/check_material_lighting_d3d.cpp /Fo$(BUILD)/shader-check/check_material_lighting_d3d.obj; \
+	  link="$$(rustc --print target-libdir)/../bin/rust-lld"; \
+	  "$$link" -flavor link /subsystem:console /out:$(BUILD)/shader-check/check_material_lighting_d3d.exe \
+	    "/libpath:$(TOOLCHAIN)/xwin/crt/lib/x86_64" "/libpath:$(TOOLCHAIN)/xwin/sdk/lib/um/x86_64" "/libpath:$(TOOLCHAIN)/xwin/sdk/lib/ucrt/x86_64" \
+	    $(BUILD)/shader-check/check_material_lighting_d3d.obj $(BUILD)/shader-check/MaterialScene.obj \
+	    d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib advapi32.lib; \
+	  WINEDLLOVERRIDES=d3dcompiler_47=n WINEDEBUG="$${WINEDEBUG:--all}" wine $(BUILD)/shader-check/check_material_lighting_d3d.exe
 
 check-shaders-d3d: check-shaders
 

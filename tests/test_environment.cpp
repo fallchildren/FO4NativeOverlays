@@ -83,7 +83,7 @@ namespace
 		{
 			types = {};
 			state = memory.Allocate(0x200);
-			camera = memory.Allocate(0x100);
+			camera = memory.Allocate(0x1a0);
 			sky = memory.Allocate(0x100);
 			scene = memory.Allocate(0x300);
 			sun = memory.Allocate(0x80);
@@ -106,6 +106,8 @@ namespace
 			memory.Write(camera, 0x70, identity, sizeof(identity));
 			const float eye[3]{ 0, 0, 0 };
 			memory.Write(camera, 0xa0, eye, sizeof(eye));
+			const float projection[4][4]{{1.2f,0,0,0},{0,0,2.1f,0},{0,1.01f,0,-1},{0,1,0,0}};
+			memory.Write(camera,0x120,projection,sizeof(projection));
 
 			// Directional ambient: 90-degree rows, scale 0.5, translation 0.1.
 			float transform[16]{};
@@ -198,6 +200,15 @@ int main()
 	auto frame = fixture.Frame();
 	Check(frame.valid, "frame valid");
 	Check(frame.camera.valid && frame.camera.outdoors, "camera valid and outdoors");
+	Check(frame.projection.valid && frame.projection.scale[0]==1.2f && frame.projection.scale[1]==2.1f,
+		"optional direction-only world projection captured");
+	{
+		Fixture unsupported;
+		const float invalid=std::numeric_limits<float>::quiet_NaN();unsupported.memory.Write(unsupported.camera,0x120,invalid);
+		const auto result=unsupported.Frame();Check(result.valid && !result.projection.valid,"bad projection disables reflection, not engine lighting");
+		unsupported.memory.blocks[unsupported.camera].resize(0x100);
+		const auto shortCamera=unsupported.Frame();Check(shortCamera.valid && !shortCamera.projection.valid,"unreadable projection retains safe lighting capture");
+	}
 	Check(frame.sunValid, "sun read");
 	CheckNear(frame.sunColor[0], DecodeEngineLight(0.5f, 2.0f), 1e-6f, "sun colour decoded with dimmer");
 	// Column c of the rotation, times scale, plus that channel's translation.
@@ -213,6 +224,7 @@ int main()
 	Check(withLights.lightCount == 1, "one eligible local light");
 	Check(withLights.rejected == 0, "no rejected light");
 	Check(withLights.scanned == 1, "scanned count");
+	Check(withLights.eligible == 1 && withLights.lights[0].diagnosticID != 0, "eligible count and opaque identity");
 	CheckNear(withLights.lights[0].position[0], 100.0f, 1e-4f, "light position");
 
 	ShaderEnvironmentConstants constants{};
@@ -345,6 +357,8 @@ int main()
 		else mutant.memory.Write(block, test.offset, test.value);
 		auto sample = mutant.WithLights(mutant.Frame());
 		Check(sample.lightCount == 0 && sample.rejected >= 1, test.name);
+		const unsigned reason=test.offset==0x180 ? 1 : test.offset==0x18 ? 2 : test.offset==0x108 ? 4 : 3;
+		Check(sample.lightRejected[reason]==1, "exclusion reason logged without relaxing policy");
 	}
 	{
 		Fixture mutant;
@@ -413,6 +427,7 @@ int main()
 		auto sample = ranked.WithLights(ranked.Frame());
 		Check(sample.lightCount == 4, "at most four lights retained");
 		Check(sample.scanned == 6, "all entries scanned");
+		Check(sample.eligible == 6 && sample.eligible-sample.lightCount==2, "eligible but omitted by four-light budget");
 		bool strongestKept = false, weakestDropped = true;
 		for (unsigned i = 0; i < sample.lightCount; ++i) {
 			if (std::abs(sample.lights[i].position[0] - 50.0f) < 1e-3f) strongestKept = true;

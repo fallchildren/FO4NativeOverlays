@@ -110,6 +110,19 @@ void Headers()
 	bad = dx;
 	bad.resize(140);
 	Check(!ovl::InspectDDS(bad, info, error), "truncated extended header rejected");
+	// Exact candidate-sized RGBA atlas takes the same validated DDS/worker path.
+	std::vector<std::uint8_t> atlas(39321668);
+	for(auto [at,value]:{std::pair{0u,0x20534444u},{4u,124u},{12u,2880u},{16u,2560u},{28u,12u},{76u,32u},{80u,4u},{84u,0x30315844u},{128u,28u},{132u,3u},{140u,1u}})Put(atlas,at,value);
+	unsigned metadata[]={ovl::kDirectionalAtlasMagic,1,2560,1440,256,144,2,64,8,2080,1184};
+	for(unsigned i=0;i<11;++i)Put(atlas,32+i*4,metadata[i]);
+	Check(ovl::InspectDDS(atlas,info,error) && info.directionalAtlas && info.gpuBytes==39321520,"directional atlas validates full payload and tracked GPU bytes");
+	Put(atlas,36,2);Check(!ovl::InspectDDS(atlas,info,error),"height version with interval fields rejected before upload");
+	unsigned heightMetadata[]={ovl::kDirectionalAtlasMagic,2,2560,1440,16,8,0,0,0,0,0};
+	for(unsigned i=0;i<11;++i)Put(atlas,32+i*4,heightMetadata[i]);
+	Check(ovl::InspectDDS(atlas,info,error) && info.directionalAtlas && info.heightAtlas && info.gpuBytes==39321520,"height atlas uses same exact DDS payload/resource accounting");
+	atlas.push_back(0);Check(!ovl::InspectDDS(atlas,info,error),"trailing height payload rejected");atlas.pop_back();
+	Put(atlas,36,3);Check(!ovl::InspectDDS(atlas,info,error),"unknown directional atlas version rejected before upload");
+	atlas.resize(148);Check(!ovl::InspectDDS(atlas,info,error),"tagged but missing atlas payload rejected before upload");
 	std::mt19937 random(521);
 	bool safe = true;
 	for (int i = 0; i < 10000; ++i)

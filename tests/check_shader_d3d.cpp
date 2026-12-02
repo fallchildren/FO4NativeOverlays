@@ -1,10 +1,14 @@
 // Actual D3DCompile + optional offscreen native-shader fixture. No engine/game.
 #include "../native/src/DDSTextureLoader11.h"
+#include "../native/src/MaterialScene.h"
+#include "../native/src/MaterialLighting.h"
 #include "../native/src/Layout.h"
+#include "../native/src/Material.h"
 #include "../native/src/Overlay.h"
 #include "../native/src/ShaderConstants.h"
 #include "../native/src/DirectionalLighting.h"
 #include "../native/src/EngineLighting.h"
+#include "../native/src/MaterialDiagnostics.h"
 #include <array>
 #include <cmath>
 #include <d3d11.h>
@@ -124,16 +128,24 @@ int main(int argc, char **argv) {
                  "t3, Toadstorm droplets t1 and rivulets t2, ABI 3\n";
     // Accepted Toadstorm maps, not the obsolete pre-Toadstorm glass fixture.
     std::filesystem::path fixtureRoot="build/toadstorm-preview";
-    bool compileOnly=false, materialStudy=false, directionalStudy=false, engineStudy=false, specularStudy=false;
-    bool useSpecularChannel=false;
+    if(source.find("#define NATIVE_OVERLAYS_MATERIAL_ABI 3")==std::string::npos)
+      throw std::runtime_error("missing material ABI 3 marker");
+    bool browVisibilityStudy=false;
+    bool compileOnly=false, materialStudy=false, directionalStudy=false, engineStudy=false, specularStudy=false, materialV2Study=false, diagnosticStudy=false, worldLightingStudy=false, viewProjectionStudy=false;
+    bool useSpecularChannel=true;
     for(int n=1;n<argc;++n) {
-      if(std::string(argv[n])=="--compile-only")compileOnly=true;
+      if(std::string(argv[n])=="--brow-visibility-study"){browVisibilityStudy=true;engineStudy=true;worldLightingStudy=true;}
+      else if(std::string(argv[n])=="--compile-only")compileOnly=true;
       else if(std::string(argv[n])=="--root" && n+1<argc)fixtureRoot=argv[++n];
       else if(std::string(argv[n])=="--shader" && n+1<argc)++n;
       else if(std::string(argv[n])=="--material-study")materialStudy=true;
       else if(std::string(argv[n])=="--directional-study")directionalStudy=true;
       else if(std::string(argv[n])=="--engine-study")engineStudy=true;
       else if(std::string(argv[n])=="--specular-study"){engineStudy=true;specularStudy=true;}
+      else if(std::string(argv[n])=="--material-v2-study"){engineStudy=true;materialV2Study=true;}
+      else if(std::string(argv[n])=="--lighting-diagnostics-study"){engineStudy=true;materialV2Study=true;diagnosticStudy=true;}
+      else if(std::string(argv[n])=="--world-lighting-study"){engineStudy=true;materialV2Study=true;worldLightingStudy=true;}
+      else if(std::string(argv[n])=="--view-projection-study"){engineStudy=true;materialV2Study=true;worldLightingStudy=true;viewProjectionStudy=true;}
       else throw std::runtime_error("expected --compile-only, --material-study, --directional-study or --root PATH");
     }
     if(compileOnly)return 0;
@@ -156,6 +168,11 @@ int main(int argc, char **argv) {
     HR(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(),
                                  nullptr, &pixel),
        "PS");
+    ComPtr<ID3D11PixelShader> maskPixel;
+    if(viewProjectionStudy || browVisibilityStudy) {
+      auto maskCode=Compile(source+"\nfloat4 CoveragePS(VSOut i):SV_TARGET { float a=layer.Sample(sample,i.uv).a*tint.a; return a.xxxx; }\n","CoveragePS","ps_5_0");
+      HR(device->CreatePixelShader(maskCode->GetBufferPointer(),maskCode->GetBufferSize(),nullptr,&maskPixel),"coverage-only PS");
+    }
     D3D11_TEXTURE2D_DESC td{};
     td.Width = W;
     td.Height = H;
@@ -275,6 +292,11 @@ int main(int argc, char **argv) {
       load(normal, maps[n].normal);
       load(material, maps[n].material);
     }
+    ComPtr<ID3D11ShaderResourceView> visibilityOriginal,visibilityNeutral;
+    if(browVisibilityStudy) {
+      HR(DirectX::CreateDDSTextureFromFile(device.Get(),(fixtureRoot/"NativeOverlays/ranger-interior/helmet-material.dds").wstring().c_str(),nullptr,&visibilityOriginal),"original material");
+      HR(DirectX::CreateDDSTextureFromFile(device.Get(),(fixtureRoot/"neutral-atlas.dds").wstring().c_str(),nullptr,&visibilityNeutral),"neutral material atlas");
+    }
     const auto out = fixtureRoot/"preview";
     std::filesystem::create_directories(out);
     D3D11_VIEWPORT vp{0, 0, float(W), float(H), 0, 1};
@@ -331,13 +353,17 @@ int main(int argc, char **argv) {
          {.396078f, .325490f, .792157f}}};
     const char *names[]{"clear",  "red",    "blue",   "green",
                         "bright", "orange", "yellow", "purple"};
+    ovl::MaterialScene materialScene;
     auto render = [&](const std::array<float, 3> &colour, float water,
                       float time, bool capture = true,
                       ID3D11PixelShader *diagnosticPixel = nullptr,
                       float ambientGain = 1.f, float normalScale = 1.f,
                       const ovl::DirectionalLightInput* worldLight = nullptr,
                       const ovl::LightVector* sweep = nullptr,
-                      const ovl::ShaderEnvironmentConstants* environment = nullptr) {
+                      const ovl::ShaderEnvironmentConstants* environment = nullptr,
+                      const ovl::MaterialDiagnosticControl* diagnostic = nullptr,
+                      const ovl::MaterialProjection* viewProjection = nullptr,
+                      bool followCamera = true, bool materialCoverage = false, int visibilityMode=0) {
       ID3D11ShaderResourceView *nulls[4]{};
       context->PSSetShaderResources(0, 4, nulls);
       context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
@@ -349,21 +375,37 @@ int main(int argc, char **argv) {
       q.rect[2] = q.rect[3] = 2;
       q.uvScale[0] = q.uvScale[1] = 1;
       q.transform[1] = float(W) / H;
-      draw(q);
+      if(viewProjection) {
+        float worldRect[4]{-1,-1,2,2};
+        const float zoom=ovl::ApplyCameraFovProjection(*viewProjection,definition.referenceHorizontalFov,float(W)/H,worldRect);
+        q.uvScale[0]=q.uvScale[1]=1.f/zoom;
+        q.uvOffset[0]=q.uvOffset[1]=(1.f-1.f/zoom)*.5f;
+      }
+      if(materialCoverage) {const float clear[4]{};context->ClearRenderTargetView(rtv.Get(),clear);}
+      else draw(q);
+      materialScene.Invalidate();
+      if(!materialCoverage && worldLightingStudy && environment && environment->control[0]>.5f) {
+        if(!materialScene.Capture(device.Get(),context.Get(),rtv.Get(),64*1024*1024))throw std::runtime_error(materialScene.status);
+        context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
+      }
       uploadEnv(environment);
-      context->PSSetShader(diagnosticPixel ? diagnosticPixel : pixel.Get(), nullptr, 0);
+      context->PSSetShader(materialCoverage ? maskPixel.Get() : (diagnosticPixel ? diagnosticPixel : pixel.Get()), nullptr, 0);
       for (unsigned n = 0; n < maps.size(); ++n) {
+        if(materialCoverage && !maps[n].normal)continue;
         const auto &l = definition.layers[n];
         const auto &m = l.motionGroup.empty()
                             ? definition.motion
                             : definition.motionGroups.at(l.motionGroup);
         q = {};
         ovl::ComputeLayerRect(l.anchor, W, H, 2560, 1440, q.rect);
-        const float over =
+        const float depth=l.oversized?std::clamp(l.depth,0.f,4.f):0.f;
+        const float rollLimit=(m.rollGain>0?m.maxRoll:0.f)+m.locomotionGain;
+        const float over = l.oversized ?
             (m.maxOffset + m.MovementBound() +
-             std::sin(m.maxRoll + m.locomotionGain) * (float(W) / H)) *
-            l.depth;
+             std::sin(rollLimit) * std::max(float(W)/H,float(H)/W)) * depth : 0.f;
         ovl::ApplyLayerOverscan(l.anchor, over, q.rect);
+        if(viewProjection && followCamera)
+          ovl::ApplyCameraFovProjection(*viewProjection,definition.referenceHorizontalFov,float(W)/H,q.rect);
         q.uvScale[0] = q.uvScale[1] = 1;
         q.transform[1] = float(W) / H;
         q.params[0] = 1;
@@ -375,7 +417,13 @@ int main(int argc, char **argv) {
         q.surface[1] = l.normalStrength * normalScale;
         q.surface[2] = l.roughness;
         q.surface[3] = maps[n].material ? 1.f : 0.f;
-        q.params[3] = (useSpecularChannel && maps[n].material) ? 1.f : 0.f;
+        if(useSpecularChannel && maps[n].material) {
+          D3D11_SHADER_RESOURCE_VIEW_DESC description{};maps[n].material->GetDesc(&description);
+          q.params[3]=float(ovl::MaterialChannelLayout(unsigned(description.Format)));
+        }
+        if(l.directionalVisibility.enabled && visibilityMode!=3) {
+          ovl::ConfigureDirectionalVisibility(q,l.directionalVisibility);
+        }
         q.breathing[2] = l.breath ? 1.f : 0.f;
         q.breathing[1] = l.breathMaxOpacity;
         for (int k = 0; k < 3; ++k) {
@@ -398,9 +446,25 @@ int main(int argc, char **argv) {
         q.scene[3] = 2560.f / 1440;
         q.wet[0] = time;
         q.timing[0] = time;
+        if(diagnostic) {
+          auto perLayer=environment ? *environment : ovl::ShaderEnvironmentConstants{};
+          const float manual[3]{1,1,1};
+          ovl::ApplyMaterialDiagnosticConstants(*diagnostic,"fixture",manual,q,perLayer);
+          uploadEnv(&perLayer);
+        }
         q.wet[1] = water;
         q.wet[2] = ambientGain;
         q.wet[3] = 0.f;
+        if(!l.glass.enabled) {
+          const float manual[3]{1,1,1};ovl::ConfigureMaterialLighting(q,manual,false);
+          if(viewProjection)ovl::ConfigureMaterialView(q,*viewProjection);
+          if(worldLightingStudy && materialScene.valid) {
+            const ovl::MaterialProjection projection=viewProjection?*viewProjection:ovl::MaterialProjection{{.9f,1.6f},{0,0},true};
+            ovl::ConfigureMaterialScene(q,projection,W,H,materialScene.linear);
+          }
+          ID3D11ShaderResourceView* clean=q.scene[2]>.5f ? materialScene.view.Get() : nullptr;
+          context->PSSetShaderResources(3,1,&clean);
+        }
         if(l.lighting) {
           if(worldLight)ovl::ApplyDirectionalLight(q,*worldLight);
           if(sweep)ovl::ApplyDiagnosticSweep(q,*sweep);
@@ -414,7 +478,12 @@ int main(int argc, char **argv) {
         }
         context->PSSetShaderResources(0, 1, maps[n].colour.GetAddressOf());
         context->PSSetShaderResources(1, 1, maps[n].normal.GetAddressOf());
-        context->PSSetShaderResources(2, 1, maps[n].material.GetAddressOf());
+        ID3D11ShaderResourceView* materialView=maps[n].material.Get();
+        if(browVisibilityStudy && l.directionalVisibility.enabled) {
+          if(visibilityMode==2)materialView=visibilityNeutral.Get();
+          if(visibilityMode==3)materialView=visibilityOriginal.Get();
+        }
+        context->PSSetShaderResources(2,1,&materialView);
         context->OMSetBlendState(l.glass.enabled && (water == 0 || !capture)
                                      ? filter.Get()
                                      : normal.Get(),
@@ -422,6 +491,7 @@ int main(int argc, char **argv) {
         draw(q);
       }
     };
+#include "DirectionalVisibilityStudy.inl"
     if(directionalStudy) {
       render(colours[0],0,0,true,nullptr,.45f);save("baseline");
       for(int n=0;n<8;++n) {
@@ -533,8 +603,8 @@ int main(int argc, char **argv) {
       env("engine-sun", combine({sky, sun(.8f, .25f, .55f, .55f)}));
       env("engine-lamp", combine({shadow, lamp(-220.f, -60.f, 120.f, 1.4f)}));
       env("engine-all", combine({sky, sun(.8f, .25f, .55f, .45f), lamp(-220.f, -60.f, 120.f, 1.0f)}));
-      if(specularStudy) {
-        // Isolate R and G with exact float textures; these assertions do not
+      if(specularStudy || materialV2Study) {
+        // Isolate material channels with exact float textures; these assertions do not
         // depend on the authored artwork or synthetic world-light reader.
         auto solid = [&](const std::array<float,4>& value) {
           D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=d.MipLevels=d.ArraySize=1;
@@ -547,26 +617,33 @@ int main(int argc, char **argv) {
           return srv;
         };
         auto colour=solid({.25f,.25f,.25f,1.f}), black=solid({0.f,0.f,0.f,1.f}), flat=solid({.5f,.5f,1.f,1.f});
-        auto isolated = [&](float roughness,float strength,bool enabled,bool diffuseOnly=false,float opacity=1.f,bool engineOnly=false,const ovl::ShaderEnvironmentConstants* overrideEnv=nullptr,bool blackSurface=true) {
-          auto material=solid({roughness,strength,0.f,1.f});
-          ID3D11ShaderResourceView* views[]{engineOnly && blackSurface ? black.Get() : colour.Get(),flat.Get(),material.Get(),nullptr};
+        auto isolated = [&](float roughness,float strength,bool enabled,bool diffuseOnly=false,float opacity=1.f,bool engineOnly=false,const ovl::ShaderEnvironmentConstants* overrideEnv=nullptr,bool blackSurface=true,float metallic=0.f,float ao=1.f,float normalX=0.f,bool packed=false,const ovl::MaterialDiagnosticControl* diagnostic=nullptr,ID3D11PixelShader* overridePixel=nullptr,float tintGain=1.f) {
+          auto material=solid({roughness,strength,metallic,ao});
+          auto normal=normalX==0 ? flat : solid({normalX*.5f+.5f,.5f,1.f,1.f});
+          ID3D11ShaderResourceView* views[]{engineOnly && blackSurface ? black.Get() : colour.Get(),normal.Get(),material.Get(),nullptr};
           context->PSSetShaderResources(0,4,views);
           context->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
           context->OMSetBlendState(nullptr,nullptr,~0u);
-          context->PSSetShader(pixel.Get(),nullptr,0);
+          context->PSSetShader(overridePixel ? overridePixel : pixel.Get(),nullptr,0);
           ovl::ShaderEnvironmentConstants env{};
           if(engineOnly) {
             env.control[0]=env.control[2]=1;env.sunDirection[0]=1;env.sunDirection[2]=.1f;
             env.sunColor[0]=env.sunColor[1]=env.sunColor[2]=.5f;
           }
-          uploadEnv(overrideEnv ? overrideEnv : (engineOnly ? &env : nullptr));
+          if(overrideEnv)env=*overrideEnv;
           Quad q{};q.rect[0]=q.rect[1]=-1;q.rect[2]=q.rect[3]=2;
           q.uvScale[0]=q.uvScale[1]=1;q.transform[1]=float(W)/H;
-          q.tint[0]=q.tint[1]=q.tint[2]=1;q.tint[3]=opacity;
-          q.params[0]=1;q.params[3]=enabled ? 1.f : 0.f;
+          q.tint[0]=q.tint[1]=q.tint[2]=tintGain;q.tint[3]=opacity;
+          q.params[0]=1;q.params[3]=enabled ? (packed ? 3.f : 1.f) : 0.f;
           q.surface[0]=q.surface[1]=q.surface[3]=1;q.surface[2]=.5f;
           q.keyDirection[2]=q.fillDirection[2]=1;
           for(int ch=0;ch<3;++ch) {q.interiorAmbient[ch]=engineOnly ? 0.f : .5f;q.keyColor[ch]=(diffuseOnly || engineOnly) ? 0.f : .5f;}
+          const float materialManual[3]{1,1,1};ovl::ConfigureMaterialLighting(q,materialManual,false);
+          if(diagnostic) {
+            const float manual[3]{1,1,1};
+            ovl::ApplyMaterialDiagnosticConstants(*diagnostic,"fixture",manual,q,env);
+          }
+          uploadEnv(&env);
           draw(q);
           ID3D11ShaderResourceView* nulls[4]{};context->PSSetShaderResources(0,4,nulls);
           context->OMSetRenderTargets(0,nullptr,nullptr);context->CopyResource(staging.Get(),target.Get());
@@ -579,10 +656,12 @@ int main(int argc, char **argv) {
           throw std::runtime_error("G does not independently scale authored highlights");
         if(isolated(.5f,0.f,false)!=isolated(.5f,1.f,false) || isolated(.5f,1.f,false)!=full)
           throw std::runtime_error("disabled G flag changes legacy highlight pixels");
-        if(isolated(.5f,0.f,true,true)!=isolated(.5f,1.f,true,true))
-          throw std::runtime_error("G affects diffuse-only pixels");
+        if(isolated(.5f,0.f,true,true)>isolated(.5f,1.f,true,true))
+          throw std::runtime_error("G incorrectly reduces ambient reflection");
         if(isolated(.2f,0.f,true)!=isolated(.9f,0.f,true) || !(isolated(.2f,1.f,true)>isolated(.9f,1.f,true)))
           throw std::runtime_error("roughness and independent specular controls are coupled incorrectly");
+        if(isolated(.05f,1.f,true)<isolated(.2f,1.f,true))
+          throw std::runtime_error("smooth GGX peak inverted by the numerical denominator floor");
         if(std::abs(isolated(.5f,1.f,true,false,.5f)-full*.5f)>.004f)
           throw std::runtime_error("specular channel breaks premultiplied opacity");
         const float grazingZero=isolated(.5f,0.f,true,false,1.f,true);
@@ -612,17 +691,151 @@ int main(int argc, char **argv) {
           ovl::ShaderEnvironmentConstants ambientTest{};ambientTest.control[0]=1;ambientTest.ambientGain[0]=1;
           ambientTest.viewToWorld[0][1]=ambientTest.viewToWorld[1][2]=ambientTest.viewToWorld[2][0]=1;
           ambientTest.ambient[0][0]=.5f;ambientTest.ambient[0][3]=.1f;
-          const float ambientPixel=isolated(.5f,1.f,true,false,1.f,true,&ambientTest,false);
+          const float ambientPixel=isolated(.5f,0.f,true,false,1.f,true,&ambientTest,false);
           const float decodedAlbedo=std::pow((.25f+.055f)/1.055f,2.4f);
           if(std::abs(ambientPixel-decodedAlbedo*std::pow(.6f,2.2f))>.0003f)
             throw std::runtime_error("view-to-world normal is transposed for a non-symmetric camera basis");
           std::cout << "PASS: actual HLSL non-symmetric ambient basis, tinted/zero-channel sun, sun intensity, local specular attenuation\n";
         }
-        std::cout << "PASS: isolated HLSL G0/Ghalf/G1, legacy flag, diffuse identity, roughness independence, premultiplied opacity, grazing engine G0\n";
+        std::cout << "PASS: isolated HLSL G0/Ghalf/G1, channel fallback, roughness independence, premultiplied opacity, grazing engine G0\n";
+        if(materialV2Study) {
+          const auto sample=[&](float metallic,float ao,float nx=0.f,float gain=1.f) {
+            return isolated(.4f,gain,true,true,1.f,false,nullptr,false,metallic,ao,nx,true);
+          };
+          const float open=sample(0,1,0,0),contact=sample(0,.25f,0,0);
+          if(open<=0 || std::abs(contact-open*.25f)>.0004f)
+            throw std::runtime_error("AO does not scale indirect diffuse independently");
+          if(isolated(.4f,0,true,true,1,false,nullptr,false,0,.1f,0,false)!=open)
+            throw std::runtime_error("RG/BC5 fallback incorrectly reads missing AO");
+          const float metalFace=sample(1,1),metalBevel=sample(1,1,.92f);
+          if(metalFace<=0 || metalBevel<metalFace*1.8f)
+            throw std::runtime_error("ambient-fed metal lacks bevel/reflection shaping");
+          ovl::ShaderEnvironmentConstants sunOnly{};sunOnly.control[0]=sunOnly.control[2]=1;
+          sunOnly.sunDirection[2]=1;sunOnly.sunColor[0]=sunOnly.sunColor[1]=sunOnly.sunColor[2]=.6f;
+          const float directOpen=isolated(.4f,.5f,true,false,1,true,&sunOnly,false,.7f,1,0,true);
+          const float directAO=isolated(.4f,.5f,true,false,1,true,&sunOnly,false,.7f,.05f,0,true);
+          if(directOpen!=directAO)throw std::runtime_error("AO incorrectly darkens unshadowed direct light");
+          ovl::ShaderEnvironmentConstants dark{};
+          if(isolated(.4f,1,true,false,1,true,&dark,false,1,1,.92f,true)!=0)
+            throw std::runtime_error("material/environment approximation glows without illumination");
+          if(sample(1,.05f)>=sample(1,1))throw std::runtime_error("occluded metal reflection is not suppressed");
+          const float faded=isolated(.4f,1,true,true,.5f,false,nullptr,false,1,1,.92f,true);
+          if(std::abs(faded-metalBevel*.5f)>.0004f)throw std::runtime_error("material AO replaced coverage/opacity");
+          std::cout << "PASS: material v2 actual HLSL AO indirect-only, BC5 neutral AO, metal bevel under ambient, zero-light black, reflection occlusion and independent opacity\n";
+        }
         auto baselineCode=Compile(Read(fixtureRoot.parent_path()/"baseline-layer.hlsl"),"PSMain","ps_5_0");
         ComPtr<ID3D11PixelShader> baselinePixel;
         HR(device->CreatePixelShader(baselineCode->GetBufferPointer(),baselineCode->GetBufferSize(),nullptr,&baselinePixel),"archived installed PS");
-        useSpecularChannel=false;
+        if(worldLightingStudy) {
+          ovl::ShaderEnvironmentConstants room{};room.control[0]=1;room.control[1]=2;room.ambientGain[0]=.8f;
+          for(unsigned c=0;c<3;++c){room.viewToWorld[c][c]=1;room.ambient[c][3]=.05f-.005f*c;}
+          room.lightPosition[0][0]=-35;room.lightPosition[0][1]=45;room.lightPosition[0][2]=60;room.lightPosition[0][3]=220;
+          room.lightPosition[1][0]=70;room.lightPosition[1][1]=-20;room.lightPosition[1][2]=40;room.lightPosition[1][3]=200;
+          for(unsigned i=0;i<2;++i){room.lightFalloff[i][1]=1;room.lightFalloff[i][2]=2;room.lightColor[i][3]=1;}
+          room.lightColor[0][0]=.4f;room.lightColor[0][1]=.27f;room.lightColor[0][2]=.15f;
+          room.lightColor[1][0]=.07f;room.lightColor[1][1]=.15f;room.lightColor[1][2]=.25f;
+          if(viewProjectionStudy) {
+            if(definition.referenceHorizontalFov<=0)throw std::runtime_error("view study requires explicit unzoomed projection reference");
+            const float ref=1/std::tan(definition.referenceHorizontalFov*3.14159265358979323846f/360.f);
+            const ovl::MaterialProjection hip{{ref,ref*float(W)/H},{0,0},true};
+            render(colours[0],0,0,true,baselinePixel.Get(),.10757f,1,nullptr,nullptr,&room,nullptr,&hip,false);save("installed-world-lighting");
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,nullptr,&hip,false);save("perspective-rest-locked");
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,nullptr,&hip,true);save("perspective-rest-follow");
+            if(Read(out/"perspective-rest-locked.ppm")!=Read(out/"perspective-rest-follow.ppm"))throw std::runtime_error("FOV following changed the resting frame");
+            ovl::MaterialDiagnosticControl neutral;neutral.enabled=true;neutral.neutralActorGain=true;std::copy_n("fixture",8,neutral.owner.begin());
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,&neutral,&hip,true);save("perspective-neutral-actor");
+            if(Read(out/"perspective-rest-follow.ppm")!=Read(out/"perspective-neutral-actor.ppm"))throw std::runtime_error("perspective reintroduced actor scalar on captured materials");
+            auto aimed=hip;aimed.scale[0]*=1.35f;aimed.scale[1]*=1.35f;
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,nullptr,&aimed,false);save("aimed-screen-locked");
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,nullptr,&aimed,true);save("aimed-projection-follow");
+            if(Read(out/"aimed-screen-locked.ppm")==Read(out/"aimed-projection-follow.ppm"))throw std::runtime_error("aimed frame did not respond to projection");
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,nullptr,&hip,true,true);save("coverage-rest");
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,nullptr,&aimed,true,true);save("coverage-aimed");
+            render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,nullptr,&hip,true);save("projection-release");
+            if(Read(out/"projection-release.ppm")!=Read(out/"perspective-rest-follow.ppm"))throw std::runtime_error("projection release accumulated drift");
+            std::cout << "PASS: view projection real DDS at 2560x1440; exact rest/follow and release identity, scoped actor isolation, aimed crop; synthetic room NOT game exposure/visibility/performance calibration\n";
+            return 0;
+          }
+          render(colours[0],0,0,true,baselinePixel.Get(),.10757f,1,nullptr,nullptr,&room);save("previous-diagnostic-renderer");
+          render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room);save("world-lighting");
+          ovl::MaterialDiagnosticControl neutral;neutral.enabled=true;neutral.neutralActorGain=true;
+          std::copy_n("fixture",8,neutral.owner.begin());
+          render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&room,&neutral);save("world-neutral-actor-gain");
+          ovl::ShaderEnvironmentConstants dark{};dark.control[0]=1;
+          render(colours[0],0,0,true,nullptr,.10757f,1,nullptr,nullptr,&dark);save("scene-only-reflection");
+          std::cout << "PASS: world lighting real DDS at 2560x1440, fixed overscan/artwork, production scene-copy helper; synthetic room is NOT game exposure/visibility calibration\n";
+          return 0;
+        }
+        if(diagnosticStudy) {
+          ovl::ShaderEnvironmentConstants mixed{};mixed.control[0]=mixed.control[2]=1;mixed.control[1]=2;
+          mixed.ambientGain[0]=.8f;mixed.viewToWorld[0][0]=mixed.viewToWorld[1][1]=mixed.viewToWorld[2][2]=1;
+          for(unsigned ch=0;ch<3;++ch){mixed.ambient[ch][3]=.3f;mixed.sunColor[ch]=.6f;}
+          mixed.sunDirection[2]=1;
+          for(unsigned li=0;li<2;++li) {
+            mixed.lightPosition[li][0]=float(li)*10;mixed.lightPosition[li][2]=20;mixed.lightPosition[li][3]=100;
+            mixed.lightFalloff[li][1]=1;mixed.lightFalloff[li][2]=2;
+            for(unsigned ch=0;ch<3;++ch)mixed.lightColor[li][ch]=.2f+float(li)*.1f;
+            mixed.lightColor[li][3]=1;
+          }
+          const auto control=[](unsigned mode,unsigned source=0) {
+            ovl::MaterialDiagnosticControl c;c.enabled=true;c.mode=mode;c.source=source;
+            std::copy_n("fixture",8,c.owner.begin());return c;
+          };
+          const auto probe=[&](const ovl::MaterialDiagnosticControl* c=nullptr,float nx=.6f,float opacity=1.f,float gain=1.f,ID3D11PixelShader* shader=nullptr,const ovl::ShaderEnvironmentConstants* environment=nullptr) {
+            return isolated(.4f,.7f,true,false,opacity,false,environment ? environment : &mixed,false,.65f,.3f,nx,true,c,shader,gain);
+          };
+          const auto close=[](float a,float b,float tolerance=.003f){return std::abs(a-b)<=tolerance;};
+          const auto srgb=[](float a){return a<=.04045f ? a/12.92f : std::pow((a+.055f)/1.055f,2.4f);};
+          for(unsigned mode=1;mode<=5;++mode) {
+            auto c=control(mode);const float expected=mode==1?.8f:mode==2?.4f:mode==3?.7f:mode==4?.65f:.3f;
+            const float actual=probe(&c);
+            // R11_FLOAT has six mantissa bits; .60 has a .0078125 ULP.
+            if(!close(actual,srgb(expected),.004f))throw std::runtime_error("raw diagnostic channel "+std::to_string(mode)+" actual="+std::to_string(actual)+" expected="+std::to_string(srgb(expected)));
+            if(!close(probe(&c,.6f,.5f),probe(&c)*.5f,.002f))throw std::runtime_error("raw diagnostic replaces layer opacity");
+          }
+          auto ambient=control(6),direct=control(7),specular=control(8),diffuse=control(9);
+          if(!close(probe(),probe(&ambient)+probe(&direct),.004f) || !close(probe(),probe(&specular)+probe(&diffuse),.004f))
+            throw std::runtime_error("lighting diagnostic components do not reconstruct normal shading");
+          float sum=0;for(unsigned source : {2u,3u,4u,5u}){auto c=control(7,source);sum+=probe(&c);}
+          if(!close(probe(&direct),sum,.004f))throw std::runtime_error("single-light/source filters leak or omit contributions");
+          auto a=control(6,1),b=control(6,2);
+          if(!close(probe(&ambient),probe(&a),.002f) || probe(&b)<=0)throw std::runtime_error("engine ambient must replace authored fallback while both remain independently inspectable");
+          direct.exposureStops=2;auto normalDirect=control(7);
+          if(!close(probe(&direct),probe(&normalDirect)*4.f,.01f))throw std::runtime_error("diagnostic stops do not scale linear radiance");
+          auto flatControl=control(0);flatControl.flatNormals=true;
+          if(!close(probe(&flatControl),probe(nullptr,0),.0001f))throw std::runtime_error("flat-normal override does not isolate normal response");
+          auto neutralGain=control(6,1);neutralGain.neutralActorGain=true;
+          if(!close(probe(&neutralGain,.6f,1,.037f),probe(&a),.0001f))throw std::runtime_error("neutral actor gain modifies or retains the wrong multiplier");
+          auto raw=control(2);raw.exposureStops=8;
+          if(!close(probe(&raw),srgb(.4f),.002f))throw std::runtime_error("lighting exposure contaminates raw material diagnostic");
+          ovl::ShaderEnvironmentConstants dark{};
+          for(unsigned mode=6;mode<=9;++mode) {
+            auto c=control(mode,1);c.exposureStops=8;
+            if(probe(&c,.6f,1,1,nullptr,&dark)!=0)throw std::runtime_error("lighting diagnostic invents radiance in darkness");
+          }
+          auto off=control(0);off.enabled=false;
+          for(float roughness : {.05f,.5f,.95f})for(float metallic : {0.f,1.f})for(float nx : {0.f,.8f}) {
+            const float before=isolated(roughness,.7f,true,false,1,false,&mixed,false,metallic,.4f,nx,true,&off);
+            const float after=isolated(roughness,.7f,true,false,1,false,&mixed,false,metallic,.4f,nx,true);
+            if(before!=after)throw std::runtime_error("disabled diagnostics differ from current default material lighting");
+          }
+          auto normal=control(0);
+          if(probe(&normal)!=probe())throw std::runtime_error("normal audit mode changes production shading");
+          useSpecularChannel=true;
+          render(colours[0],0,0,false,nullptr,.037f,1.f,nullptr,nullptr,&mixed,&off);
+          save("diagnostic-default-before");
+          render(colours[0],0,0,false,nullptr,.037f,1.f,nullptr,nullptr,&mixed);
+          save("diagnostic-default-after");
+          if(Read(out/"diagnostic-default-before.ppm")!=Read(out/"diagnostic-default-after.ppm"))
+            throw std::runtime_error("disabled diagnostic full-frame render differs from current default shader");
+          for(unsigned mode=0;mode<ovl::kMaterialDiagnosticModes.size();++mode) {
+            auto c=control(mode);
+            render(colours[0],0,0,false,nullptr,.037f,1.f,nullptr,nullptr,&mixed,&c);
+            save("diagnostic-"+std::string(ovl::kMaterialDiagnosticModes[mode]));
+          }
+          std::cout<<"PASS: material diagnostics actual HLSL raw channels/alpha, component sums, source filters, linear exposure, flat normals, actor gain, darkness and exact disabled/current-default probes/full frame\n";
+        }
+        useSpecularChannel=materialV2Study;
         render(colours[0],0,0,false,baselinePixel.Get(),.45f);
         save("spec-installed-shader");
         auto rig = combine({ambientRows(.35f, .45f, .06f), sun(.8f, .25f, .55f, .55f),
@@ -651,6 +864,14 @@ int main(int argc, char **argv) {
       auto glassEnv = combine({sky, sun(.8f, .25f, .55f, .8f), lamp(-220.f, -60.f, 120.f, 1.6f)});
       render(colours[0], 0, 0, false, nullptr, .45f, 1.f, nullptr, nullptr, &glassEnv);
       save("engine-glass");
+      if(materialV2Study) {
+        useSpecularChannel=true;
+        render(colours[0],0,0,false,nullptr,.45f);save("material-v2-ambient");
+        render(colours[0],0,0,false,nullptr,.45f,0.f);save("material-v2-flat-normals");
+        render(colours[0],0,0,false,nullptr,.03f);save("material-v2-dark");
+        std::cout << "PASS: material v2 real DDS/HDR rendering with runtime overscan; synthetic lighting, not an in-game capture\n";
+        return 0;
+      }
     }
     if(materialStudy) {
       // Controlled scalar inputs, NOT measured daylight/shade/night values.

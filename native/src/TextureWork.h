@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "DirectionalVisibility.h"
 
 namespace ovl
 {
@@ -14,6 +15,8 @@ struct DDSInfo
 {
 	std::uint32_t width{}, height{}, mips{};
 	std::uint64_t gpuBytes{};
+	bool directionalAtlas{};
+	bool heightAtlas{};
 };
 inline bool InspectDDS(const std::vector<std::uint8_t> &data, DDSInfo &info, std::string &error)
 {
@@ -147,7 +150,11 @@ inline bool InspectDDS(const std::vector<std::uint8_t> &data, DDSInfo &info, std
 					   : std::uint64_t((std::uint64_t(w) * bits + 7) / 8) * h;
 	if (bytes > 256ull * 1024 * 1024 || bytes > data.size() - offset)
 		return fail("truncated or oversized DDS payload");
-	info = {width, height, count, bytes};
+	const bool directional=u32(32)==kDirectionalAtlasMagic;
+	const bool heightAtlas=directional && u32(36)==2;
+	if(directional && (!(heightAtlas?HeightAtlasHeaderValid(data,width,height,count):DirectionalAtlasHeaderValid(data,width,height,count)) || data.size()!=offset+bytes))
+		return fail("invalid directional visibility material atlas");
+	info = {width, height, count, bytes, directional, heightAtlas};
 	error.clear();
 	return true;
 }

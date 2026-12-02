@@ -57,7 +57,10 @@ Do not repeatedly call shared controls as per-instance equipment policy.
 
 Camera/menu/load transitions and large discontinuities also reset history.
 This is bounded visual motion, not calibrated physical helmet simulation.
-FOV normalization and gameplay hit/fire input are not part of this contract.
+FOV-based motion-gain normalization and gameplay hit/fire input are not part of
+this contract. Optional [near-eye FOV projection](view-projection.md) separately
+magnifies/crops a complete stack during camera zoom; it does not change motion
+parameters or the resting frame.
 
 ## Animation
 

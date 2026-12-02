@@ -2,15 +2,17 @@
 
 ## Version and support boundary
 
-The **1.0.0 contract baseline** defines the 28-function interface below.
+The **2.0.0 contract baseline** defines the 28-function interface below. The
+function signatures are unchanged from 1.0.0; material-channel semantics are not.
 `NativeOverlays.psc` is the declaration reference and
 [`api-v1.json`](api-v1.json) is the frozen signature/default baseline.
 
-| Published runtime | Script contract | Overlay definitions | Runtime settings |
-| --- | --- | --- | --- |
-| 1.0.0 | 28 functions below | Schema 1 | Settings schema 1 |
+| Published runtime | Script contract | Overlay definitions | Runtime settings | Material ABI |
+| --- | --- | --- | --- | --- |
+| 1.0.0 | 28 functions below | Schema 1 | Settings schema 1 | 2 |
+| 2.0.0 | 28 functions below | Schema 1 | Settings schema 1 | 3 |
 
-Compatible later 1.x releases preserve this baseline, existing defaults and
+Compatible later 2.x releases preserve this baseline, existing defaults and
 supported schema-1 semantics. Extensions should be additive and documented against
 the first release providing them; consumers requiring an extension check that
 higher minimum release. A breaking contract requires a new major compatibility
@@ -34,11 +36,11 @@ F4SE itself is a prerequisite. Its existing native function
 `F4SE.GetPluginVersion("NativeOverlays")` returns `-1` when the plugin is absent.
 It returns the **packed numeric plugin metadata version**, not our version string.
 For this plugin the layout is `(major << 24) | (minor << 16) | (patch << 4) | build`:
-1.0.0.0 is **16777216**, and 2.0.0.0 is **33554432**.
+2.0.0.0 is **33554432**, and 3.0.0.0 is **50331648**.
 
 ```papyrus
 Int installed = F4SE.GetPluginVersion("NativeOverlays")
-If installed < 16777216 || installed >= 33554432
+If installed < 33554432 || installed >= 50331648
     Debug.Trace("[ExampleMod] NativeOverlays missing or incompatible; skip overlays")
     Return
 EndIf
@@ -193,9 +195,9 @@ releases; do not rely on exceeding them.
 
 DDS: single bounded 2D textures, up to 16384 per dimension, valid mip chains,
 input file up to 64 MiB. No arrays/cubes/volumes. Linear normal XY is +X right,
-+Y up with positive Z reconstructed; BC5_UNORM is recommended. Material R is
-roughness (.04..1), G is specular weight for recognized linear multi-channel
-formats; single-channel maps use specular weight 1. B/A are ignored. Normal and
++Y up with positive Z reconstructed; BC5_UNORM is recommended. Material channels are linear
+ABI3: R specular strength, G smoothness, B environment reflection mask, A ambient
+visibility. RG formats default mask0/visibility1. Material maps require a normal map. Normal and
 material data cannot use sRGB views. Albedo follows its supported DDS/view colour
 encoding; it is not automatically treated as linear data. See
 [materials](materials.md), [glass](effects.md) and [resource bounds](resources.md).

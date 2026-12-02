@@ -11,6 +11,7 @@
 #include "DrawPoint.h"
 #include "Effects.h"
 #include "Layout.h"
+#include "Material.h"
 #include "NightVision.h"
 #include "NightVisionEvaluation.h"
 #include "ShaderConstants.h"
@@ -37,6 +38,9 @@ namespace ovl
 		// IDXGISwapChain::Present. A vtable slot, so it is stable across game
 		// versions; keep native guarded access at this boundary.
 		constexpr int kPresentSlot = 8;
+		static_assert(MaterialChannelLayout(DXGI_FORMAT_BC5_UNORM)==1);
+		static_assert(MaterialChannelLayout(DXGI_FORMAT_R8G8B8A8_UNORM)==3);
+		static_assert(MaterialChannelLayout(DXGI_FORMAT_R16G16_UNORM)==1);
 
 		using PresentFn = HRESULT(WINAPI*)(IDXGISwapChain*, UINT, UINT);
 
@@ -61,35 +65,6 @@ namespace ovl
 		PresentFn g_originalPresent{ nullptr };
 		bool g_inPresent{ false };
 
-		// Material-map contract: G means specular weight for recognized linear
-		// multi-channel formats. Storage cannot prove authoring intent. All
-		// single-channel or unknown formats retain the legacy weight of 1.0.
-		bool MaterialHasSpecularChannel(DXGI_FORMAT format)
-		{
-			switch (format) {
-			case DXGI_FORMAT_BC5_UNORM:
-			case DXGI_FORMAT_R8G8_UNORM:
-			case DXGI_FORMAT_R16G16_UNORM:
-			case DXGI_FORMAT_R16G16_FLOAT:
-			case DXGI_FORMAT_R32G32_FLOAT:
-			case DXGI_FORMAT_R8G8B8A8_UNORM:
-			case DXGI_FORMAT_B8G8R8A8_UNORM:
-			case DXGI_FORMAT_B8G8R8X8_UNORM:
-			case DXGI_FORMAT_R16G16B16A16_UNORM:
-			case DXGI_FORMAT_R16G16B16A16_FLOAT:
-			case DXGI_FORMAT_R32G32B32_FLOAT:
-			case DXGI_FORMAT_R32G32B32A32_FLOAT:
-			case DXGI_FORMAT_R10G10B10A2_UNORM:
-			case DXGI_FORMAT_R11G11B10_FLOAT:
-			case DXGI_FORMAT_BC1_UNORM:
-			case DXGI_FORMAT_BC2_UNORM:
-			case DXGI_FORMAT_BC3_UNORM:
-			case DXGI_FORMAT_BC7_UNORM:
-				return true;
-			default:
-				return false;
-			}
-		}
 		double MonotonicSeconds()
 		{
 			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -219,6 +194,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		if (_installed) {
 			return true;
 		}
+		_materialDiagnostics.Start("Data/F4SE/Plugins/NativeOverlays/material-debug.json");
 
 		// We must hook the Present of the swapchain the GAME presents on.
 		//
@@ -291,7 +267,8 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		_gpuProfiler.ResetDevice();
 		_vs.Reset(); _ps.Reset(); _layout.Reset(); _sampler.Reset();
 		_blendNormal.Reset(); _blendAdditive.Reset(); _blendFilter.Reset(); _quadCB.Reset(); _envCB.Reset(); _nvCB.Reset(); _whiteSRV.Reset();
-		ResetSceneColor();
+		_reflectionEnvironment.Reset();_reflectionEnvironmentBytes=0;
+		ResetSceneColor();_materialScene.Reset();
 		_rasterizer.Reset(); _depthDisabled.Reset();
 		_pipelineReady = false;
 		_failedShaderSource.clear();
@@ -718,6 +695,14 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 			}
 		}
 
+		PipelineInputs inputs;
+		std::error_code shaderEC, cubeEC;
+		inputs.shader = std::filesystem::last_write_time(paths::shader, shaderEC);
+		inputs.cube = std::filesystem::last_write_time("Data/F4SE/Plugins/NativeOverlays/steel-environment.dds", cubeEC);
+		inputs.shaderAvailable = !shaderEC;
+		inputs.cubeAvailable = !cubeEC;
+		if (!_pipelineRetry.Allow(inputs)) return false;
+		PipelineAttempt attempt(_pipelineRetry, inputs);
 		const std::string source = LoadShaderSource();
 
 		Microsoft::WRL::ComPtr<ID3DBlob> vsBlob;
@@ -851,6 +836,31 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 			if(FAILED(_device->CreateShaderResourceView(white.Get(),nullptr,&_whiteSRV))) {REX::ERROR("CreateShaderResourceView(white) failed");return false;}
 		}
 
+		// Optional shared steel environment trial. Bounded 64px HDR cube (256 KiB).
+		// Separate from per-layer DDS resources; absence keeps the analytic fallback.
+		{
+			std::ifstream file("Data/F4SE/Plugins/NativeOverlays/steel-environment.dds",std::ios::binary|std::ios::ate);
+			if(file) {
+				if(file.tellg()!=262276) {REX::ERROR("reflection environment: invalid file size");return false;}
+				std::vector<std::uint8_t> data(262276);file.seekg(0);
+				if(!file.read(reinterpret_cast<char*>(data.data()),data.size())) {REX::ERROR("reflection environment: read failed");return false;}
+				Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+				Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+				if(FAILED(DirectX::CreateDDSTextureFromMemory(_device.Get(),data.data(),data.size(),&resource,&view))) {
+					REX::ERROR("reflection environment: DDS upload failed");return false;
+				}
+				Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+				if(FAILED(resource.As(&texture))) return false;
+				D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);
+				if(desc.Width!=64 || desc.Height!=64 || desc.MipLevels!=7 || desc.ArraySize!=6
+					|| desc.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT || !(desc.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE)) {
+					REX::ERROR("reflection environment: unexpected cube layout");return false;
+				}
+				_reflectionEnvironment=view;_reflectionEnvironmentBytes=262128;
+				REX::INFO("reflection environment: ready world-space cube=64 mips=7 linear=RGBA16F bytes=262128 slot=t4");
+			} else REX::INFO("reflection environment: absent; analytic fallback retained");
+		}
+
 		// Both states must be set explicitly. Leaving them inherited from the
 		// engine means our screen-space quads inherit the game's last rasterizer
 		// and depth state - normally depth-testing against a stale depth buffer
@@ -879,7 +889,10 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 			return false;
 		}
 
+		attempt.Success();
 		_pipelineReady = true;
+		_directionalVisibilityShaderAvailable=source.find("#define NATIVE_OVERLAYS_DIRECTIONAL_VISIBILITY_ABI 1")!=std::string::npos;
+		_heightShadowShaderAvailable=source.find("#define NATIVE_OVERLAYS_HEIGHT_SHADOW_ABI 1")!=std::string::npos;
 		_glassShaderAvailable=source.find("#define NATIVE_OVERLAYS_GLASS_ABI 3")!=std::string::npos;
 		if(!_glassShaderAvailable) REX::WARN("glass compositor disabled: shader lacks GLASS_ABI 3 (safe legacy/fallback rendering)");
 		_failedShaderSource.clear();
@@ -939,13 +952,19 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 						  bytes += entry.second;
 						  return false;
 					  });
-		const auto resident=bytes+_sceneBytes;
+		const auto resident=bytes+_sceneBytes+_materialScene.bytes+_reflectionEnvironmentBytes;
 		_residentPeakBytes=std::max(_residentPeakBytes,resident);
 		return resident;
 	}
 
 	void Renderer::TrimTextureCache(std::size_t incoming)
 	{
+		// Reflection is optional; never let it starve the existing DDS or
+		// glass/NV copy. Callers are loading resources or have unbound t3
+		// before optical allocation; do not modify borrowed engine state here.
+		if(_materialScene.bytes && MaterialSceneMustYield(ResidentTextureBytes(),incoming,kResidentBytes)) {
+			_materialScene.Reset();_materialScene.status="priority-budget";
+		}
 		auto cacheBytes = [&]
 		{
 			std::size_t n = 0;
@@ -1041,7 +1060,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 					};
 					auto load = [&](const std::string &file,
 									Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> &view,
-									bool dataMap = false)
+									bool dataMap = false, bool directionalAtlas = false, bool heightAtlas = false)
 					{
 						if (view)
 							return true;
@@ -1087,11 +1106,17 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 								pending = true;
 								return false;
 							}
+							if(!MaterialAtlasBindingValid(cached->second.directionalAtlas,cached->second.heightAtlas,directionalAtlas,heightAtlas)) {
+								fail("directional visibility atlas/definition mismatch: "+file);retire();return false;
+							}
 							candidate = cached->second.view;
 							cached->second.lastUse = ++_textureUseSerial;
 						}
 						else
 						{
+							if(!MaterialAtlasBindingValid(prepared->info.directionalAtlas,prepared->info.heightAtlas,directionalAtlas,heightAtlas)) {
+								fail("directional visibility atlas/definition mismatch: "+file);retire();return false;
+							}
 							if (!budget.Allows(static_cast<std::size_t>(prepared->info.gpuBytes),
 											   (MonotonicSeconds() - start) * 1000))
 							{
@@ -1125,7 +1150,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 								static_cast<std::size_t>(prepared->info.gpuBytes);
 							_textureCache[key] =
 								CachedTexture{candidate, prepared->stamp, ++_textureUseSerial,
-											  static_cast<std::size_t>(prepared->info.gpuBytes)};
+											  static_cast<std::size_t>(prepared->info.gpuBytes),prepared->info.directionalAtlas,prepared->info.heightAtlas};
 						}
 						if (dataMap)
 						{
@@ -1157,7 +1182,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 					const auto &normal = NormalSource(layer.definition), &material = MaterialSource(layer.definition);
 					if (!normal.empty() && !load(normal, layer.stagedNormal, true))
 						continue;
-					if (!material.empty() && !load(material, layer.stagedMaterial, true))
+					if (!material.empty() && !load(material, layer.stagedMaterial, true, layer.definition.directionalVisibility.enabled, layer.definition.directionalVisibility.heightShadow))
 						continue;
 					layer.loaded = true;
 					any = true;
@@ -1437,6 +1462,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		_context->PSSetShaderResources(1,1,&none);
 		_context->PSSetShaderResources(2,1,&none);
 		_context->PSSetShaderResources(3,1,_sceneView.GetAddressOf());
+		_context->PSSetShaderResources(4,1,_reflectionEnvironment.GetAddressOf());
 		_context->OMSetBlendState(_blendNormal.Get(),nullptr,0xFFFFFFFF);
 		if(NVReplacementMode()==4) {
 			ProbeSceneCopy();
@@ -1474,7 +1500,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		D3D11_RENDER_TARGET_VIEW_DESC targetDesc{};target->GetDesc(&targetDesc);
 		// SRGB RTVs expect linear shader output, just like HDR float.
 		_targetIsLinear=!(targetDesc.Format==DXGI_FORMAT_R8G8B8A8_UNORM || targetDesc.Format==DXGI_FORMAT_B8G8R8A8_UNORM);
-		_sceneCopiesThisPass=0;_sceneValid=false;
+		_sceneCopiesThisPass=0;_sceneValid=false;_materialScene.Invalidate();
 		if (!EnsurePipelineObjects()) {
 			_visibilityProbe.outcome="pipeline-unavailable";return;
 		}
@@ -1528,6 +1554,17 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		// Audit only this draw's periodic sample, never a flag latched by an
 		// earlier frame. Capture and GPU uploads still run on every enabled draw.
 		_engineLightingAudit=false;
+		const auto materialDiagnostics=_materialDiagnostics.Snapshot();
+		const auto& diagnostic=materialDiagnostics.control;
+		const bool diagnosticLogging=diagnostic.enabled && diagnostic.logLights;
+		if(materialDiagnostics.revision!=_materialDiagnosticRevision) {
+			_materialDiagnosticRevision=materialDiagnostics.revision;
+			_engineLightingLog=0;
+			REX::INFO("material diagnostics: status={} enabled={} owner='{}' mode={} source={} stops={:.1f} flatNormals={} neutralAlbedo={} unoccluded={} neutralActorGain={} logLights={} directionalVisibilityOff={} sceneReflectionOff={} directSpecularOff={}",
+				MaterialDiagnosticStatusName(materialDiagnostics.status),diagnostic.enabled,diagnostic.owner.data(),
+				kMaterialDiagnosticModes[diagnostic.mode],kMaterialDiagnosticSources[diagnostic.source],diagnostic.exposureStops,
+				diagnostic.flatNormals,diagnostic.neutralAlbedo,diagnostic.unoccluded,diagnostic.neutralActorGain,diagnostic.logLights,diagnostic.directionalVisibilityOff,diagnostic.sceneReflectionOff,diagnostic.directSpecularOff);
+		}
 #if defined(NATIVE_OVERLAYS_MATERIAL_ONLY)
 		_engineLighting=false;
 		_environmentLighting={};
@@ -1548,7 +1585,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 			const auto& env=_environmentLighting;
 			const bool fresh=env.Fresh(sampleNow,environmentCaptureFrame);
 			if(fresh)++_engineLightingActive;
-			if(GetRuntimeSettings().diagnostics && sampleNow>=_engineLightingLog) {
+			if((GetRuntimeSettings().diagnostics || diagnosticLogging) && sampleNow>=_engineLightingLog) {
 				_engineLightingLog=sampleNow+1;_engineLightingAudit=true;
 				REX::INFO("engine lighting: {} frames={} active={} layout={} engineFrame={} capture={} age={:.3f}s camera={} outdoors={} sun={} locals={} scanned={} rejected={}",
 					env.status,_engineLightingFrames,_engineLightingActive,EngineLightingLayoutReason(),env.engineFrame,environmentCaptureFrame,
@@ -1560,10 +1597,13 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 					env.ambient[0][0],env.ambient[0][1],env.ambient[0][2],env.ambient[0][3],
 					env.ambient[1][0],env.ambient[1][1],env.ambient[1][2],env.ambient[1][3],
 					env.ambient[2][0],env.ambient[2][1],env.ambient[2][2],env.ambient[2][3]);
+				REX::INFO("engine light selection: eligible={} retained={} omittedByBudget={} rejectInvalid={} rejectShape={} rejectInactive={} rejectScope={} rejectSourceFlags={} rejectNegligible={} (one candidate list; other/shadow lists not enumerated)",
+					env.eligible,env.lightCount,env.eligible>=env.lightCount ? env.eligible-env.lightCount : 0,
+					env.lightRejected[0],env.lightRejected[1],env.lightRejected[2],env.lightRejected[3],env.lightRejected[4],env.lightRejected[5]);
 				for(unsigned i=0;i<env.lightCount;++i) {
 					const auto& l=env.lights[i];
-					REX::INFO("engine light {}: pos=({:.2f},{:.2f},{:.2f}) rgb=({:.3f},{:.3f},{:.3f}) radius={:.1f} falloff=({:.3f},{:.3f},{:.3f}) spec={:.0f}",
-						i,l.position[0],l.position[1],l.position[2],l.color[0],l.color[1],l.color[2],
+					REX::INFO("engine light {}: id={:X} pos=({:.2f},{:.2f},{:.2f}) rgb=({:.5f},{:.5f},{:.5f}) radius={:.1f} falloff=({:.3f},{:.3f},{:.3f}) spec={:.0f}",
+						i,l.diagnosticID,l.position[0],l.position[1],l.position[2],l.color[0],l.color[1],l.color[2],
 						l.radius,l.falloff[0],l.falloff[1],l.falloff[2],l.specular);
 				}
 			}
@@ -1628,6 +1668,27 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		_context->PSSetShader(_ps.Get(), nullptr, 0);
 		_context->PSSetSamplers(0, 1, _sampler.GetAddressOf());
 
+		// A single clean world/viewmodel snapshot BEFORE any NV, glass or artwork.
+		// Separate from the optical copy: later captures cannot feed the helmet
+		// back into its own reflections. Optional projection/copy failure falls
+		// back to captured directional ambient, never an old frame's image.
+		if(_engineLighting && CurrentDrawPoint()==DrawPoint::AfterUI &&
+			_environmentLighting.Fresh(envNow,environmentCaptureFrame) && _environmentLighting.projection.valid) {
+			bool wanted=false;
+			for(const auto& o:_overlays) {
+				if(!(o.handle==0 ? _visible : o.visible) || !o.active ||
+					(o.handle==0 ? _opacity : o.opacity.value)<=0 || !o.environmentLighting.enabled ||
+					o.lightOverride[0] || !MaterialSceneRequested(diagnostic,o.owner))continue;
+				for(const auto& l:o.layers)wanted|=Drawable(l) && l.normalMap && l.definition.lighting && !l.definition.glass.enabled;
+			}
+			if(wanted) {
+				MetricScope copyTiming(_gpuProfiler.Enabled()?&_cpuCopy:nullptr);
+				const auto used=ResidentTextureBytes()-_materialScene.bytes;
+				_materialScene.Capture(_device.Get(),_context.Get(),target,used<kResidentBytes?kResidentBytes-used:0);
+				_context->OMSetRenderTargets(1,&target,nullptr);
+			}
+		}
+
 		// The NV pass must run with our own shaders, sampler and IA state bound;
 		// drawn earlier it silently used the engine's pipeline and produced black.
 		// It also has to precede the artwork, and its scene copy must not depend
@@ -1666,6 +1727,10 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 
 				const bool isGlass=layer.definition.glass.enabled;
 				if(isGlass && !_glassShaderAvailable){++_visibilityProbe.glassSkip;continue;}
+				if(layer.definition.directionalVisibility.enabled &&
+					!(layer.definition.directionalVisibility.heightShadow?_heightShadowShaderAvailable:_directionalVisibilityShaderAvailable)) {
+					_lastError="directional visibility requires matching interval/height shader ABI";continue;
+				}
 				if(isGlass && CurrentDrawPoint()!=DrawPoint::AfterUI) {
 					if(!_glassStageWarning) {REX::WARN("glass compositor disabled: no verified pre-HUD anchor; refusing to filter/refract HUD");_glassStageWarning=true;}
 					++_visibilityProbe.glassSkip;continue;
@@ -1695,6 +1760,10 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 				const float over = layer.definition.oversized ?
 					(motion.maxOffset + motion.MovementBound() + rollPadding) * depth : 0.0f;
 				ApplyLayerOverscan(layer.definition.anchor, over, constants.rect);
+				float fovScale=1.f;
+				if(_engineLighting && _environmentLighting.Fresh(envNow,environmentCaptureFrame))
+					fovScale=ApplyCameraFovProjection(_environmentLighting.projection,
+						overlay.definition.referenceHorizontalFov,aspect,constants.rect);
 				constants.uvScale[0] = 1.0f;
 				constants.uvScale[1] = 1.0f;
 				constants.uvOffset[0] = 0.0f;
@@ -1727,18 +1796,22 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 			// Normal/material layers only; glass/breath/alpha policy is untouched.
 			constants.glass[0]=isGlass ? 1.f : 0.f;
 
-			// A material map with an authored second channel supplies an
-			// independent specular weight. Single-channel BC4 maps keep 1.0, so
-			// the accepted look cannot change. Published in unused params.w.
-			bool specularAuthored=false;
+			// The default material contract follows storage: R, RG or RGBA.
+			// BC4/BC5 have no metallic/AO channels; never interpret their missing
+			// B as occlusion. No preset opt-in or extra resource bindings.
+			unsigned materialLayout=0;
 			if(layer.materialMap) {
 				D3D11_SHADER_RESOURCE_VIEW_DESC materialDesc{};
 				layer.materialMap->GetDesc(&materialDesc);
-				specularAuthored=MaterialHasSpecularChannel(materialDesc.Format);
+				materialLayout=MaterialChannelLayout(static_cast<unsigned>(materialDesc.Format));
 			}
-			constants.params[3]=specularAuthored ? 1.f : 0.f;
-			// Engine lighting is additive and bounded: authored ambient, fill,
-			// manual ambient and powered-key overrides all keep their meaning.
+			const bool specularAuthored=materialLayout!=0;
+			constants.params[3]=static_cast<float>(materialLayout);
+			ConfigureDirectionalVisibility(constants,layer.definition.directionalVisibility);
+			// A fresh engine ambient replaces the definition's fallback ambient.
+			// Powered key/fill and explicit ambient overrides retain priority.
+			// Carry manual RGB independently from the actor fallback scalar;
+			// shader-side selection also handles failed/unbound b1 uploads.
 			ShaderEnvironmentConstants envConstants{};
 			bool environmentApplied=false;
 			if(_engineLighting && overlay.environmentLighting.enabled && !overlay.lightOverride[0] &&
@@ -1746,7 +1819,34 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 				environmentApplied=BuildEnvironmentConstants(_environmentLighting,envNow,environmentCaptureFrame,
 					_engineAmbientGain,specularAuthored,envConstants);
 			}
-			if(_engineLightingAudit && layer.definition.lighting && layer.normalMap) {
+			const float manualGain[3]{_ambient[0].value,_ambient[1].value,_ambient[2].value};
+			ConfigureMaterialLighting(constants,manualGain,overlay.ambientOverride);
+			const bool diagnosticLayer=!isGlass && layer.normalMap && diagnostic.Matches(overlay.owner);
+			if(diagnosticLayer)ApplyMaterialDiagnosticConstants(diagnostic,overlay.owner,manualGain,constants,envConstants);
+			if(_engineLightingAudit && diagnosticLayer && diagnosticLogging) {
+				float engineFront[3]{};
+				for(unsigned ch=0;ch<3;++ch) {
+					float encoded=envConstants.ambient[ch][3];
+					for(unsigned axis=0;axis<3;++axis)encoded+=envConstants.ambient[ch][axis]*envConstants.viewToWorld[2][axis];
+					engineFront[ch]=std::pow(std::max(encoded,0.f),2.2f)*envConstants.ambientGain[0];
+				}
+				REX::INFO("material input audit: owner='{}' texture='{}' mode={} source={} targetLinear={} viewport={}x{} actorGain={:.6f} manualGain=({:.5f},{:.5f},{:.5f}) appliedGain=({:.6f},{:.6f},{:.6f}) authoredAmbient=({:.6f},{:.6f},{:.6f}) capturedAmbientFrontBeforeGain=({:.6f},{:.6f},{:.6f}) capturedAmbientFrontAfterManualGain=({:.8f},{:.8f},{:.8f})",
+					overlay.owner,layer.definition.texture,kMaterialDiagnosticModes[diagnostic.mode],kMaterialDiagnosticSources[diagnostic.source],_targetIsLinear,width,height,
+					overlay.environmentLighting.gain,manualGain[0],manualGain[1],manualGain[2],constants.tint[0],constants.tint[1],constants.tint[2],
+					constants.interiorAmbient[0]*constants.tint[0],constants.interiorAmbient[1]*constants.tint[1],constants.interiorAmbient[2]*constants.tint[2],
+					engineFront[0],engineFront[1],engineFront[2],engineFront[0]*manualGain[0],engineFront[1]*manualGain[1],engineFront[2]*manualGain[2]);
+				for(unsigned li=0;li<static_cast<unsigned>(envConstants.control[1]);++li) {
+					const auto& p=envConstants.lightPosition[li];
+					const float distance=std::sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]);
+					const float attenuation=EnvironmentFalloff(distance,p[3],LightVector{envConstants.lightFalloff[li][0],envConstants.lightFalloff[li][1],envConstants.lightFalloff[li][2]});
+					const float inv=distance>1e-4f ? 1.f/distance : 0.f;
+					REX::INFO("material local {}: id={:X} towardView=({:.5f},{:.5f},{:.5f}) distance={:.2f} attenuation={:.6f} irradianceProxy=({:.6f},{:.6f},{:.6f}) NfrontDotL={:.5f} (probe, not sampled pixel/engine shadow visibility)",
+						li,_environmentLighting.lights[li].diagnosticID,p[0]*inv,p[1]*inv,p[2]*inv,distance,attenuation,
+						envConstants.lightColor[li][0]*attenuation,envConstants.lightColor[li][1]*attenuation,envConstants.lightColor[li][2]*attenuation,std::max(p[2]*inv,0.f));
+				}
+			}
+			const bool startupMaterialAudit=!isGlass && layer.normalMap && _loggedMaterialDraws<4;
+			if((_engineLightingAudit || startupMaterialAudit) && layer.definition.lighting && layer.normalMap) {
 				D3D11_SHADER_RESOURCE_VIEW_DESC materialDesc{};
 				if(layer.materialMap)layer.materialMap->GetDesc(&materialDesc);
 				REX::INFO("engine material audit: instance={} applied={} sample={} materialFmt={} ambientGain={:.3f} lights={:.0f} sun={:.0f} specularFromMap={:.0f} row0=({:.3f},{:.3f},{:.3f},{:.3f}) row1=({:.3f},{:.3f},{:.3f},{:.3f}) row2=({:.3f},{:.3f},{:.3f},{:.3f}) sunDir=({:.3f},{:.3f},{:.3f}) sunRGB=({:.3f},{:.3f},{:.3f})",
@@ -1758,6 +1858,15 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 					envConstants.ambient[2][0],envConstants.ambient[2][1],envConstants.ambient[2][2],envConstants.ambient[2][3],
 					envConstants.sunDirection[0],envConstants.sunDirection[1],envConstants.sunDirection[2],
 					envConstants.sunColor[0],envConstants.sunColor[1],envConstants.sunColor[2]);
+				if(startupMaterialAudit) {
+					REX::INFO("material response v2: texture='{}' layout={} RGBA=roughness/specular/metallic/ambient-visibility normalStrength={:.2f} ambient=({:.3f},{:.3f},{:.3f}) gain=({:.3f},{:.3f},{:.3f}) key=({:.3f},{:.3f},{:.3f}) fill=({:.3f},{:.3f},{:.3f})",
+						layer.definition.texture,materialLayout,constants.surface[1],
+						constants.interiorAmbient[0],constants.interiorAmbient[1],constants.interiorAmbient[2],
+						constants.tint[0],constants.tint[1],constants.tint[2],
+						constants.keyColor[0],constants.keyColor[1],constants.keyColor[2],
+						constants.fillColor[0],constants.fillColor[1],constants.fillColor[2]);
+					++_loggedMaterialDraws;
+				}
 			}
 			const bool directionalApplied=_directionalPoc && !_engineLighting && overlay.environmentLighting.enabled &&
 				!overlay.lightOverride[0] && layer.definition.lighting && ApplyDirectionalLight(constants,_directionalInput);
@@ -1789,6 +1898,30 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 				constants.wet[0]=overlay.rain.clock;constants.wet[1]=overlay.rain.rate;
 				constants.wet[2]=overlay.environmentLighting.gain;
 				constants.wet[3]=0.f;
+				// Normal-lit wet/glass/scene components have a separate internal
+				// contract; ordinary glass retains the exact rain ABI above.
+				ConfigureMaterialLighting(constants,manualGain,overlay.ambientOverride);
+				// Integer part remains the legacy script-ambient override flag.
+				if(!isGlass && layer.normalMap && layer.definition.lighting)
+					constants.interiorAmbient[3]+=layer.definition.minimumAmbient;
+				if(_engineLighting && _environmentLighting.Fresh(envNow,environmentCaptureFrame))
+					ConfigureMaterialView(constants,_environmentLighting.projection);
+				if(environmentApplied && _materialScene.valid &&
+					MaterialSceneRequested(diagnostic,overlay.owner))
+					ConfigureMaterialScene(constants,_environmentLighting.projection,
+						_materialScene.width,_materialScene.height,_materialScene.linear);
+				if((startupMaterialAudit || (_engineLightingAudit && diagnosticLayer && diagnosticLogging)) && !isGlass && layer.normalMap)
+					REX::INFO("material world lighting: captured={} ambientOverride={} actorFallbackGain={:.6f} manual=({:.4f},{:.4f},{:.4f}) scene={} projection={} scale=({:.5f},{:.5f}) bias=({:.5f},{:.5f}) copy={} bytes={}",
+						environmentApplied,overlay.ambientOverride,overlay.environmentLighting.gain,
+						manualGain[0],manualGain[1],manualGain[2],constants.scene[2]>0,
+						_environmentLighting.projection.valid,constants.glass[1],constants.glass[2],constants.glass[3],constants.scene[3],
+						_materialScene.status,_materialScene.bytes);
+				if(startupMaterialAudit && layer.definition.directionalVisibility.enabled)
+					REX::INFO("directional visibility: material=t2 scene=t3 retained parameters=({:.4f},{:.4f},{:.4f},{:.4f}) layout={:.0f}",
+						constants.keyDirection[3],constants.fillDirection[3],constants.keyColor[3],constants.fillColor[3],constants.params[3]);
+				if(startupMaterialAudit && !isGlass && layer.normalMap)
+					REX::INFO("material view projection: perspective={} fovReference={:.3f} fovScale={:.6f}",
+						constants.wet[3]>1.5f,overlay.definition.referenceHorizontalFov,fovScale);
 
 				D3D11_MAPPED_SUBRESOURCE mapped{};
 				if (FAILED(_context->Map(_quadCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1824,8 +1957,10 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 				_context->PSSetShaderResources(0, 1, layer.texture.GetAddressOf());
 				_context->PSSetShaderResources(1, 1, layer.normalMap.GetAddressOf());
 				_context->PSSetShaderResources(2, 1, layer.materialMap.GetAddressOf());
-				ID3D11ShaderResourceView* sceneView=isGlass && _sceneValid ? _sceneView.Get() : nullptr;
+				ID3D11ShaderResourceView* sceneView=isGlass && _sceneValid ? _sceneView.Get() :
+					(!isGlass && constants.scene[2]>.5f ? _materialScene.view.Get() : nullptr);
 				_context->PSSetShaderResources(3,1,&sceneView);
+				_context->PSSetShaderResources(4,1,_reflectionEnvironment.GetAddressOf());
 
 				ID3D11BlendState* blend = isGlass && !_sceneValid ? _blendFilter.Get() :
 					(layer.definition.blend == Blend::Additive ? _blendAdditive.Get() : _blendNormal.Get());
@@ -2021,6 +2156,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 	void Renderer::ReloadTextures(bool preserveReady)
 	{
 		std::scoped_lock lock(_mutex);
+		_pipelineRetry.Reset();
 		_textureWorker.CancelAll();
 		_textureRequests.clear();
 		_textureCache.clear();
@@ -2048,7 +2184,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 					overlay.active = false;
 			}
 		if (!preserveReady) {
-			_textureBytes.clear();ResetSceneColor();
+			_textureBytes.clear();ResetSceneColor();_materialScene.Reset();
 		}
 		_texturesLoaded = false;
 		REX::INFO("texture reload queued; preserve ready art={}", preserveReady);
@@ -2069,7 +2205,7 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		_activePath.clear();
 		_lastError.clear();
 		_textureCache.clear();
-		_textureBytes.clear();ResetSceneColor();_sceneFailures=0;
+		_textureBytes.clear();ResetSceneColor();_materialScene.Reset();_sceneFailures=0;
 		_gpuProfiler.ResetDevice();_gpuProfiler.SetEnabled(false);_cpuDraw={};_cpuUpload={};_cpuCopy={};_cpuLighting={};_residentMiB={};_residentPeakBytes=0;
 		_sceneCaptureAttempts=_sceneCaptureFailures=_sceneCaptureThrottled=_sceneCopyCount=0;
 		_uploadCount=_textureUseSerial=0;_lastUploadMs=_maxUploadMs=0;

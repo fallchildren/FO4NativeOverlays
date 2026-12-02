@@ -142,7 +142,7 @@ namespace ovl
 			for(const auto* key:{"texture","normalMap","materialMap","motionGroup"})if(const auto* v=node.Find(key)) {
 				if(!v->IsString() || !SafeText(v->AsString(),key==std::string_view("motionGroup") ? 128 : 1024))return ctx.Fail(std::string(key)+" must be a bounded string without control characters");
 			}
-			if(!NumericFields(node,{"normalStrength","roughness","depth","opacity"},ctx) || !BooleanFields(node,{"scriptTint","lighting","oversized"},ctx))return false;
+			if(!NumericFields(node,{"normalStrength","roughness","depth","opacity","minimumAmbient"},ctx) || !BooleanFields(node,{"scriptTint","lighting","oversized"},ctx))return false;
 			out.texture = node.GetString("texture");
 			out.motionGroup = node.GetString("motionGroup");
 			out.normalMap = node.GetString("normalMap");
@@ -157,6 +157,9 @@ namespace ovl
 				return ctx.Fail("normalStrength and roughness must be finite");
 			out.normalStrength = std::clamp(out.normalStrength, 0.0f, 4.0f);
 			out.roughness = std::clamp(out.roughness, 0.04f, 1.0f);
+			out.minimumAmbient=node.GetFloat("minimumAmbient",0.f);
+			if(!std::isfinite(out.minimumAmbient)||out.minimumAmbient<0.f||out.minimumAmbient>.1f)
+				return ctx.Fail("minimumAmbient must be finite in 0..0.1");
 			if (const auto* breath = node.Find("breath")) {
 				if (!breath->IsObject()) return ctx.Fail("breath must be an object");
 				if(!NumericFields(*breath,{"maxOpacity"},ctx) || !BooleanFields(*breath,{"enabled"},ctx))return false;
@@ -204,6 +207,42 @@ namespace ovl
 			out.scriptTint = node.GetBool("scriptTint", false);
 			out.lighting = node.GetBool("lighting", false);
 			out.oversized = node.GetBool("oversized", true);
+			if(const auto* visibility=node.Find("directionalVisibility")) {
+				if(!visibility->IsObject())return ctx.Fail("directionalVisibility must be an object");
+				const auto encoding=visibility->GetString("encoding");
+				if(encoding!="interval-atlas-v1" && encoding!="height-atlas-v1")
+					return ctx.Fail("directionalVisibility requires encoding interval-atlas-v1 or height-atlas-v1");
+				out.directionalVisibility.heightShadow=encoding=="height-atlas-v1";
+				if(out.directionalVisibility.heightShadow) {
+					const auto* size=visibility->Find("sourceSizeMetres");
+					if(!size || !size->IsArray() || size->AsArray().size()!=2)return ctx.Fail("height shadows require two sourceSizeMetres values");
+					for(unsigned i=0;i<2;++i) {
+						if(!size->AsArray()[i].IsNumber())return ctx.Fail("height source size must be numeric");
+						auto value=size->AsArray()[i].AsFloat();
+						if(!std::isfinite(value)||value<.001f||value>10.f)return ctx.Fail("height source size outside .001..10 metres");
+						out.directionalVisibility.sourceSizeMetres[i]=value;
+					}
+					for(const auto* name:{"heightRangeMetres","traceDistanceMetres"}) {
+						const auto* field=visibility->Find(name);
+						if(!field||!field->IsNumber())return ctx.Fail("height range and trace distance must be explicit numbers");
+						auto value=field->AsFloat();
+						if(!std::isfinite(value)||value<.0001f||value>1.f)return ctx.Fail("height range/distance outside .0001..1 metre");
+						if(std::string(name)=="heightRangeMetres")out.directionalVisibility.heightRangeMetres=value;
+						else out.directionalVisibility.traceDistanceMetres=value;
+					}
+					if(visibility->Find("roi"))return ctx.Fail("height shadows use the complete source UV domain, not ROI");
+				} else {
+				const auto* roi=visibility->Find("roi");
+				if(!roi || !roi->IsArray() || roi->AsArray().size()!=4)return ctx.Fail("directionalVisibility requires four ROI coordinates");
+				for(unsigned i=0;i<4;++i) {
+					if(!roi->AsArray()[i].IsNumber())return ctx.Fail("directionalVisibility ROI must be numeric");
+					out.directionalVisibility.roi[i]=roi->AsArray()[i].AsFloat();
+				}
+				}
+				if(!DirectionalVisibilityROIValid(out.directionalVisibility.roi) || out.materialMap.empty() || !out.lighting || out.glass.enabled)
+					return ctx.Fail("directionalVisibility requires bounded ordered ROI and a lit non-glass material map");
+				out.directionalVisibility.enabled=true;
+			}
 			if(out.glass.enabled && (out.breath || out.lighting || !out.normalMap.empty() || !out.materialMap.empty() || out.blend!=Blend::Normal))
 				return ctx.Fail("glass requires a dedicated unlit normal-blend aperture layer, not breath/material lighting");
 			if (const auto* timeline = node.Find("opacityTimeline")) {
@@ -274,6 +313,15 @@ namespace ovl
 			out.when.firstPerson = when->GetBool("firstPerson", true);
 			out.when.thirdPerson = when->GetBool("thirdPerson", false);
 
+		}
+
+		if (const auto* projection = root.Find("projection")) {
+			if(!projection->IsObject())return ctx.Fail("projection must be an object");
+			const auto* reference=projection->Find("referenceHorizontalFov");
+			if(!reference || !reference->IsNumber() || !std::isfinite(reference->AsFloat()) ||
+				reference->AsFloat()<20.f || reference->AsFloat()>160.f)
+				return ctx.Fail("projection requires referenceHorizontalFov within 20..160 degrees");
+			out.referenceHorizontalFov=reference->AsFloat();
 		}
 
 		if (const auto* env = root.Find("environmentLighting")) {

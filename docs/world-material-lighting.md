@@ -1,0 +1,50 @@
+# World and material lighting
+
+Normal-lit overlays use captured engine lighting when a fresh valid environment
+buffer is available. Authored lighting supplies the fallback. Material channels
+are defined in [materials](materials.md).
+
+## Ambient
+
+Directional ambient is decoded with `pow(max(encoded, 0), 2.2)` without clipping
+HDR values. Valid captured ambient replaces fallback ambient; a valid black
+sample is not treated as missing. Shared manual RGB affects captured ambient;
+the actor light estimate is not applied as another exposure multiplier. Explicit
+scripted local ambient and powered key/fill remain independent authored inputs.
+
+Missing, stale, disabled or unbound capture falls back to authored ambient and
+its actor/manual controls. Actor gain also retains its independent glass meaning.
+
+## Direct lighting
+
+Eligible sun and local inputs use the view-space basis shared with material
+normals. At most four eligible local lights are retained. Light selection does
+not include all room, portal or shadowed sources. Local-light offsets and
+attenuation approximate the near-eye surface using the captured eye position;
+they do not reconstruct each material pixel's world position.
+
+Optional directional visibility attenuates direct radiance. Its height-field and
+interval encodings are local surface approximations, not room occlusion or a
+complete opaque helmet shell.
+
+## Reflections and resource ownership
+
+The production material response uses an authored world-space cubemap, with
+specular strength, smoothness, environment mask and ambient visibility. Missing
+cube data produces no cubemap term. Ambient specular remains a separate response.
+Neither is a live reflection capture of the current room.
+
+The renderer also supports an owned forward-view scene snapshot for diagnostic
+and alternate-shader paths. It is not proof of room-wide reflection coverage.
+The optional snapshot is capped at64 MiB logical size within the256 MiB tracked
+texture budget, and yields to required textures and optical allocations.
+Unsupported formats, projection or allocation fail closed. Colour copies cannot
+reconstruct unseen light sources or establish shadow visibility.
+
+## Limits
+
+Engine lighting inputs do not establish parity with the game's full world-mesh
+material/composite pipeline, exposure or tone mapping. Emissive fixture artwork
+and the actual light records can have different locations. Diagnosing direction
+requires matching light vectors and material normals, not image brightness alone.
+The material dark-readability terms are artistic illumination, not captured light.

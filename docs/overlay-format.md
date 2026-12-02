@@ -3,7 +3,7 @@
 One JSON file per overlay, anywhere under `Data/NativeOverlays/`. Files are
 plain JSON with optional `//` line comments. Trailing commas are **not** allowed.
 
-This is the **schema-1 contract for NativeOverlays 1.0.0**. See the [public API/compatibility contract](api.md).
+This is the **schema-1 contract for NativeOverlays 2.0.0**. See the [public API/compatibility contract](api.md).
 Unknown top-level keys are ignored, but are not evidence that newer semantics
 are supported. Optional `"schemaVersion": 1` declares the supported schema;
 omission also means 1. Explicit unknown versions and malformed version types are
@@ -80,8 +80,8 @@ order, first entry at the back.
 | `normalStrength` | `1.0` | Normal XY strength, clamped to `0..4`; finite values only. |
 | `glass` | none | Optical aperture compositor; first/unique, unlit normal-blend layer. Tint/rain strengths 0..1, refraction 0..8 pixels. Optional `dropletsMap`/`rivuletsMap` linear data maps are supplied together in dedicated glass slots. Needs matching DLL/shader/API. See [glass and rain](effects.md). |
 | `breath` | none | Optional condensation capability object: `enabled` (default true within object), `maxOpacity` (default .12, clamp 0..0.3). Requires per-instance Papyrus permission. Use once on a dedicated glass-attached carrier; see [condensation](effects.md#condensation). |
-| `roughness` | `0.7` | Scalar normal-lit highlight roughness, clamped to `.04..1`; finite values only. Used when no material map is declared. |
-| `materialMap` | none | Optional relative linear DDS path; R overrides roughness, G supplies specular weight for recognized multi-channel formats (BC5_UNORM recommended). Single-channel BC4 uses weight 1; B/A ignored. Requires `normalMap`. See [materials](materials.md). |
+| `roughness` | `0.7` | Scalar no-map fallback highlight parameter, clamped to `.04..1`; finite values only. A material map supplies smoothness in G. |
+| `materialMap` | none | Optional relative linear DDS path; ABI3 channels are R specular strength, G smoothness, B environment mask, A ambient visibility (not opacity). RG/BC5 default mask0, visibility1; R/BC4 also defaults strength1. Requires `normalMap`. See [materials](materials.md). |
 | `anchor` | `"fill"` | Placement, see below. |
 | `depth` | `1.0` | Parallax scale, `0.0`–`4.0`. Higher moves more under inertia. |
 | `blend` | `"normal"` | `"normal"` (alpha) or `"additive"` (glows, readouts). |
@@ -164,6 +164,16 @@ motion and keeps static overlays visible. There is no MCM integration yet.
 changes, game loads, menus, large angular snaps and frame gaps also reset motion.
 Camera axes and movement direction still require in-game validation. FOV-based
 gain normalization and low-pass input filtering remain future work.
+
+### Near-eye FOV projection
+
+Ordinary definitions stay screen locked. An optional root object
+`"projection": {"referenceHorizontalFov": 80}` projects the entire stack during
+camera zoom. The required, explicit unzoomed horizontal reference is within
+20..160 degrees; it is not learned from a possibly aimed first frame. At that
+reference the resting rectangles are unchanged. Helmet/glass/grime/breath layers
+crop together without fading or changing the game HUD. Unsupported/widened
+projection remains neutral. See [camera projection and limits](view-projection.md).
 
 ### Named motion groups
 

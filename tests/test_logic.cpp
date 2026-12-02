@@ -350,8 +350,24 @@ int main()
 		Check(d.layers[0].materialMap.empty(), "material map absent by default");
 		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"a.dds","normalMap":"n.dds","materialMap":"m.dds"}]})", d, e), "roughness map parses");
 		Check(d.layers[0].materialMap == "m.dds", "roughness map path retained");
+		Check(!d.layers[0].directionalVisibility.enabled,"legacy material has no geometry atlas");
+		const std::string lit=R"({"texture":"a.dds","normalMap":"n.dds","materialMap":"m.dds","lighting":true,)";
+		Check(ovl::ParseOverlay("{\"layers\":["+lit+R"("directionalVisibility":{"encoding":"interval-atlas-v1","roi":[0.28,0,0.42,0.13]}}]})",d,e) && d.layers[0].directionalVisibility.enabled,"tagged directional material atlas parses");
+		for(const auto* value:{"null","false","{}",R"({"encoding":"other","roi":[0,0,1,1]})",R"({"encoding":"interval-atlas-v1","roi":[0.5,0,0.4,1]})",R"({"encoding":"interval-atlas-v1","roi":[0,0,1,2]})",R"({"encoding":"interval-atlas-v1","roi":[0,0,1]})",R"({"encoding":"interval-atlas-v1","roi":[0,"0",1,1]})"})
+			Check(!ovl::ParseOverlay("{\"layers\":["+lit+"\"directionalVisibility\":"+value+"}]}",d,e),"invalid directional encoding/ROI rejected");
+		const std::string height=R"({"encoding":"height-atlas-v1","sourceSizeMetres":[0.347,0.195],"heightRangeMetres":0.06,"traceDistanceMetres":0.032})";
+		Check(ovl::ParseOverlay("{\"layers\":["+lit+"\"directionalVisibility\":"+height+"}]}",d,e) && d.layers[0].directionalVisibility.heightShadow,"height shadow mode parses");
+		for(const auto* value:{R"({"encoding":"height-atlas-v1"})",R"({"encoding":"height-atlas-v1","sourceSizeMetres":[0,1],"heightRangeMetres":0.06,"traceDistanceMetres":0.032})",R"({"encoding":"height-atlas-v1","sourceSizeMetres":[1,1],"heightRangeMetres":"0.06","traceDistanceMetres":0.032})",R"({"encoding":"height-atlas-v1","sourceSizeMetres":[1,1],"heightRangeMetres":0.06,"traceDistanceMetres":-1})",R"({"encoding":"height-atlas-v1","sourceSizeMetres":[1,1],"heightRangeMetres":0.06,"traceDistanceMetres":0.032,"roi":[0,0,1,1]})"})
+			Check(!ovl::ParseOverlay("{\"layers\":["+lit+"\"directionalVisibility\":"+value+"}]}",d,e),"invalid height contract rejected");
 		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"a.dds","materialMap":"m.dds"}]})", d, e), "roughness map requires normal lighting");
 		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"a.dds","normalMap":"n.dds","materialMap":42}]})", d, e), "nonstring material map rejected");
+	}
+	{
+		ovl::OverlayDefinition d;std::string e;
+		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"a.dds"}]})",d,e) && d.referenceHorizontalFov==0,"ordinary HUD has no camera projection");
+		Check(ovl::ParseOverlay(R"({"projection":{"referenceHorizontalFov":80},"layers":[{"texture":"a.dds"}]})",d,e) && d.referenceHorizontalFov==80,"explicit unzoomed near-eye reference parses");
+		for(const auto* value:{"null","false","{}","{\"referenceHorizontalFov\":\"80\"}","{\"referenceHorizontalFov\":19}","{\"referenceHorizontalFov\":161}","{\"referenceHorizontalFov\":1e309}"})
+			Check(!ovl::ParseOverlay(std::string("{\"projection\":")+value+",\"layers\":[{\"texture\":\"a.dds\"}]}",d,e),"malformed/unbounded camera reference rejected");
 	}
 	{
 		float r[4]{};

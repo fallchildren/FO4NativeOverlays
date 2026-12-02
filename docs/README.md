@@ -10,13 +10,19 @@ content and gameplay policy.
    instance creation and recreation after loading.
 2. [Overlay format](overlay-format.md): schema-1 JSON and DDS layer definitions.
 3. [Papyrus API](api.md): the complete 28-function contract.
+4. [Materials and lighting](materials.md): texture channels, material ABI3 and
+   engine-lighting limits.
 
 ## Authoring and behaviour
 
 | Reference | Covers |
 | --- | --- |
 | [Instances](instances.md) | Ownership, lifetime, draw order and definition replacement |
-| [Materials and lighting](materials.md) | Normal/material channels, local rig and engine lighting |
+| [Materials and lighting](materials.md) | Normal/material channels, lighting and reflections |
+| [World and material lighting](world-material-lighting.md) | Engine ambient/direct capture and reflection limits |
+| [Directional visibility](directional-visibility.md) | Optional interval-atlas direct visibility |
+| [Height shadows](height-shadows.md) | Optional height-field direct visibility |
+| [Material diagnostics](material-diagnostics.md) | Owner-scoped developer views and lighting audit |
 | [Glass, rain and breath](effects.md) | Aperture masks, shared rain maps, weather permissions and condensation |
 | [Motion](motion.md) | Root/named profiles, attachment and comfort controls |
 | [Timelines](timelines.md) | Per-layer opacity keyframes |
@@ -32,8 +38,8 @@ separate runtime version or capability API.
 
 ## Compatibility and scope
 
-The 1.0.0 contract uses definition schema 1 and settings schema 1. Check the
-installed plugin through F4SE before any framework call, as shown in the
+The 2.0.0 release uses definition schema 1, settings schema 1 and material ABI3. Check the
+plugin version through F4SE before any framework call, as shown in the
 [integration guide](integration.md). A successful request is not GPU readiness.
 
 The supported target is Fallout 4 1.11.240, F4SE 0.7.9 and its matching Address

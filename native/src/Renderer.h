@@ -22,6 +22,7 @@
 #include "ViewMotion.h"
 #include "Transition.h"
 #include "LoadRetry.h"
+#include "PipelineRetry.h"
 #include "Locomotion.h"
 #include "Breath.h"
 #include "Rain.h"
@@ -31,6 +32,8 @@
 #include "VisibilityProbe.h"
 #include "DirectionalLighting.h"
 #include "EngineLighting.h"
+#include "MaterialDiagnostics.h"
+#include "MaterialScene.h"
 #include "NightVision.h"
 #include "NightVisionEvaluation.h"
 #include <unordered_set>
@@ -243,9 +246,12 @@ namespace ovl
 		// Engine lighting candidate: separate opt-in file, no Quad ABI change.
 		bool _engineLighting{}, _engineLightingAudit{};
 		double _engineLightingPoll{}, _engineLightingLog{};
-		float _engineAmbientGain{ .8f };
+		float _engineAmbientGain{ 1.f };
 		std::uint32_t _engineLightingFrames{}, _engineLightingActive{};
 		EnvironmentLightingSample _environmentLighting;
+		MaterialDiagnosticWatcher _materialDiagnostics;
+		std::uint64_t _materialDiagnosticRevision{};
+		MaterialScene _materialScene;
 		// Observe-only NV probe (developer opt-in file). No NV API and no shader.
 		bool _nvProbe{};
 		double _nvProbePoll{}, _nvProbeLog{}, _nvProbeChangeLog{};
@@ -271,7 +277,11 @@ namespace ovl
 			std::filesystem::file_time_type stamp{};
 			std::uint64_t lastUse{ 0 };
 			std::size_t bytes{};
+			bool directionalAtlas{};
+			bool heightAtlas{};
 		};
+		bool _directionalVisibilityShaderAvailable{};
+		bool _heightShadowShaderAvailable{};
 		std::unordered_map<std::string, CachedTexture> _textureCache;
 		std::unordered_map<ID3D11ShaderResourceView*, std::size_t> _textureBytes;
 		struct TextureRequest { std::uint64_t ticket{}; };
@@ -293,12 +303,13 @@ namespace ovl
 
 		bool _installed{ false };
 		int _drawCount{ 0 };
-		int _loggedDraws{ 0 };
+		int _loggedDraws{ 0 }, _loggedMaterialDraws{ 0 };
 		int _rtvFailures{ 0 };
 		int _rtvDescLogged{ 0 };
 		unsigned _lastWidth{}, _lastHeight{};
 		bool _visible{ true };
 		bool _pipelineReady{ false };
+		PipelineRetry _pipelineRetry;
 		bool _glassShaderAvailable{ false }, _glassStageWarning{ false };
 		bool _texturesLoaded{ false };
 		float _opacity{ 1.0f };
@@ -349,6 +360,8 @@ namespace ovl
 		Microsoft::WRL::ComPtr<ID3D11Buffer> _envCB;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> _nvCB;
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> _whiteSRV;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> _reflectionEnvironment;
+		std::size_t _reflectionEnvironmentBytes{};
 
 		Microsoft::WRL::ComPtr<ID3D11RasterizerState> _rasterizer;
 		Microsoft::WRL::ComPtr<ID3D11DepthStencilState> _depthDisabled;
