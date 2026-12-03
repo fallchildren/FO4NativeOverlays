@@ -141,6 +141,7 @@ check-licenses:
 	$(PYTHON) tests/test_licenses.py
 	$(PYTHON) tests/test_git_version.py
 	$(PYTHON) tests/test_release.py
+	$(PYTHON) tests/test_release_changelog.py
 	$(PYTHON) tests/test_rain_maps.py
 
 licenses: check-licenses license-file

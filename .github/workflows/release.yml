@@ -17,6 +17,10 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      - name: Read changelog from annotated release tag
+        id: changelog
+        run: python3 tests/release_changelog.py
+
       - name: Install native build tools
         run: |
           sudo apt-get update
@@ -40,6 +44,7 @@ jobs:
           file_id: "8480841"
           filename: build/NativeOverlays-${{ github.ref_name }}.zip
           version: ${{ github.ref_name }}
+          changelog: ${{ steps.changelog.outputs.changelog }}
           display_name: NativeOverlays
           category: main
           archive_existing_version: false

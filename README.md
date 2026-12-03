@@ -45,6 +45,19 @@ interpretation before upgrading.
 The API declaration is [`Scripts/Source/NativeOverlays.psc`](scripts/Source/NativeOverlays.psc)
 in the runtime download. There is no ESP/ESL requirement from the framework.
 
+## Release changelogs
+
+For maintainers: the release workflow takes Nexus changelog text from the
+**annotated release tag**, not from a commit message. After committing a clean
+release state, use `git tag -a 2.0.0` and write user-facing release notes in the
+editor, or supply them with `-F <notes-file>`. The entire annotation is used,
+with line breaks preserved; tagger details and signatures are excluded.
+Lightweight tags and empty annotations fail before upload.
+
+Creating a local tag does not publish anything. Pushing a numbered tag triggers
+the release workflow, which uploads the package and adds the annotation as the
+Nexus changelog for that version. This is separate from the file description.
+
 ## Licence
 
 GPL-3.0-or-later with modding/linking exceptions; see [LICENSE](LICENSE) and
