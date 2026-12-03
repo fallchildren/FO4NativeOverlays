@@ -24,12 +24,10 @@
 
 #include <MinHook.h>
 
-#include <d3dcompiler.h>
 #include <windows.h>
 
 #include <fstream>
 #include <limits>
-#include <sstream>
 
 namespace ovl
 {
@@ -90,43 +88,15 @@ namespace ovl
 		using QuadConstants=ShaderQuadConstants;
 		static_assert(sizeof(QuadConstants) % 16 == 0, "D3D constant buffer alignment");
 
-		std::string LoadShaderSource()
+		PipelineInputs ReadPipelineInputs()
 		{
-			// The shader ships beside the plugin; compiled at runtime so it can be
-			// edited without rebuilding the DLL.
-			// Startup, hot reload and failed-compile retry use the same path.
-			std::ifstream file(paths::shader, std::ios::binary);
-			if (file) {
-				std::stringstream buffer;
-				buffer << file.rdbuf();
-				REX::INFO("shader source: {}", paths::shader);
-				return buffer.str();
-			}
-
-			REX::WARN("layer.hlsl not found; using the embedded fallback");
-			// Basic artwork fallback so a missing file is not fatal. This does
-			// not provide the external shader's full glass/effects pipeline.
-			return R"(
-struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-cbuffer Quad : register(b0)
-{
-	float4 rect; float2 uvScale; float2 uvOffset; float4 tint;
-};
-VSOut VSMain(uint id : SV_VertexID)
-{
-	static const float2 corners[4] = {
-		float2(0,0), float2(1,0), float2(0,1), float2(1,1)
-	};
-	float2 c = corners[id];
-	VSOut o;
-	o.pos = float4(rect.x + c.x * rect.z, rect.y + c.y * rect.w, 0, 1);
-	o.uv = c * uvScale + uvOffset;
-	return o;
-}
-Texture2D layer : register(t0);
-SamplerState sample : register(s0);
-float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
-)";
+			PipelineInputs inputs;
+			std::error_code shaderEC, cubeEC;
+			inputs.shader = std::filesystem::last_write_time(paths::shader, shaderEC);
+			inputs.cube = std::filesystem::last_write_time("Data/F4SE/Plugins/NativeOverlays/steel-environment.dds", cubeEC);
+			inputs.shaderAvailable = !shaderEC;
+			inputs.cubeAvailable = !cubeEC;
+			return inputs;
 		}
 
 
@@ -195,6 +165,12 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 			return true;
 		}
 		_materialDiagnostics.Start("Data/F4SE/Plugins/NativeOverlays/material-debug.json");
+		{
+			std::scoped_lock lock(_mutex);
+			// Start CPU compilation before a visible overlay needs it. Never wait
+			// for this worker here or inside a rendering hook.
+			PrepareShaderBytecode(ReadPipelineInputs());
+		}
 
 		// We must hook the Present of the swapchain the GAME presents on.
 		//
@@ -271,7 +247,6 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		ResetSceneColor();_materialScene.Reset();
 		_rasterizer.Reset(); _depthDisabled.Reset();
 		_pipelineReady = false;
-		_failedShaderSource.clear();
 		_rtvDescLogged = 0;
 		ResetMotion();
 		_device.Attach(device);
@@ -279,13 +254,6 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 
 		REX::INFO("device={:p} context={:p}", static_cast<void*>(device), static_cast<void*>(context));
 		return _device && _context;
-	}
-
-	void Renderer::RecordShaderFailure(const std::string& source)
-	{
-		_failedShaderSource = source;
-		std::error_code ec;
-		_failedShaderStamp = std::filesystem::last_write_time(paths::shader, ec);
 	}
 
 	void Renderer::TickTime()
@@ -678,65 +646,40 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		return true;
 	}
 
+	void Renderer::PrepareShaderBytecode(const PipelineInputs& inputs)
+	{
+		if (_shaderTicket && _shaderInputs.shader == inputs.shader &&
+			_shaderInputs.shaderAvailable == inputs.shaderAvailable) return;
+		_shaderInputs = inputs;
+		_shaderTicket = _shaderWorker.Request();
+		if (_shaderTicket) REX::INFO("shader bytecode queued: ticket={} (background CPU compile)", _shaderTicket);
+	}
+
 	bool Renderer::EnsurePipelineObjects()
 	{
-		if (_pipelineReady) {
-			return true;
-		}
-
-		// A failed compile would otherwise be retried every frame, flooding the
-		// log (it did, at ~4 attempts/sec). Remember which shader text failed and
-		// only try again when it changes on disk.
-		if (!_failedShaderSource.empty()) {
-			std::error_code ec;
-			const auto stamp = std::filesystem::last_write_time(paths::shader, ec);
-			if (ec || stamp == _failedShaderStamp) {
-				return false;
-			}
-		}
-
-		PipelineInputs inputs;
-		std::error_code shaderEC, cubeEC;
-		inputs.shader = std::filesystem::last_write_time(paths::shader, shaderEC);
-		inputs.cube = std::filesystem::last_write_time("Data/F4SE/Plugins/NativeOverlays/steel-environment.dds", cubeEC);
-		inputs.shaderAvailable = !shaderEC;
-		inputs.cubeAvailable = !cubeEC;
-		if (!_pipelineRetry.Allow(inputs)) return false;
+		if (_pipelineReady) return true;
+		const auto inputs = ReadPipelineInputs();
+		PrepareShaderBytecode(inputs);
+		const auto bytecode = _shaderWorker.Peek(_shaderTicket);
+		// Pending is NOT a failed attempt: no compiler wait, no GPU work and no
+		// retry latch while the worker is still preparing the current source.
+		if (!bytecode.ready || !_pipelineRetry.Allow(inputs)) return false;
 		PipelineAttempt attempt(_pipelineRetry, inputs);
-		const std::string source = LoadShaderSource();
-
-		Microsoft::WRL::ComPtr<ID3DBlob> vsBlob;
-		Microsoft::WRL::ComPtr<ID3DBlob> psBlob;
-		Microsoft::WRL::ComPtr<ID3DBlob> errors;
-
-		UINT compileFlags =
-#ifdef _DEBUG
-			D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
-#else
-			D3DCOMPILE_OPTIMIZATION_LEVEL3;
-#endif
-
-		HRESULT hr = D3DCompile(source.c_str(), source.size(), "layer.hlsl", nullptr, nullptr,
-			"VSMain", "vs_5_0", compileFlags, 0, &vsBlob, &errors);
-		if (FAILED(hr)) {
-			REX::ERROR("VSMain compile failed: {}", errors ? static_cast<char*>(errors->GetBufferPointer()) : "?");
-			RecordShaderFailure(source);
+		if (!bytecode.result || !bytecode.result->error.empty()) {
+			REX::ERROR("shader preparation failed: {}", bytecode.result ? bytecode.result->error : "worker allocation failed");
 			return false;
 		}
+		const auto& prepared = *bytecode.result;
+		const auto& source = prepared.source;
+		if (prepared.fallback) REX::WARN("layer.hlsl not found; using the embedded fallback");
+		else REX::INFO("shader source: {} (prepared on worker)", paths::shader);
+		const double gpuStart = MonotonicSeconds();
 
-		hr = D3DCompile(source.c_str(), source.size(), "layer.hlsl", nullptr, nullptr,
-			"PSMain", "ps_5_0", compileFlags, 0, &psBlob, &errors);
-		if (FAILED(hr)) {
-			REX::ERROR("PSMain compile failed: {}", errors ? static_cast<char*>(errors->GetBufferPointer()) : "?");
-			RecordShaderFailure(source);
-			return false;
-		}
-
-		if (FAILED(_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &_vs))) {
+		if (FAILED(_device->CreateVertexShader(prepared.vertex.data(), prepared.vertex.size(), nullptr, &_vs))) {
 			REX::ERROR("CreateVertexShader failed");
 			return false;
 		}
-		if (FAILED(_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &_ps))) {
+		if (FAILED(_device->CreatePixelShader(prepared.pixel.data(), prepared.pixel.size(), nullptr, &_ps))) {
 			REX::ERROR("CreatePixelShader failed");
 			return false;
 		}
@@ -895,8 +838,8 @@ float4 PSMain(VSOut i) : SV_TARGET { return layer.Sample(sample, i.uv) * tint; }
 		_heightShadowShaderAvailable=source.find("#define NATIVE_OVERLAYS_HEIGHT_SHADOW_ABI 1")!=std::string::npos;
 		_glassShaderAvailable=source.find("#define NATIVE_OVERLAYS_GLASS_ABI 3")!=std::string::npos;
 		if(!_glassShaderAvailable) REX::WARN("glass compositor disabled: shader lacks GLASS_ABI 3 (safe legacy/fallback rendering)");
-		_failedShaderSource.clear();
-		REX::INFO("pipeline objects created");
+		REX::INFO("pipeline objects created: setup={:.3f}ms backgroundSource={:.3f}ms backgroundVS={:.3f}ms backgroundPS={:.3f}ms",
+			(MonotonicSeconds()-gpuStart)*1000,prepared.sourceMs,prepared.vertexMs,prepared.pixelMs);
 		return true;
 	}
 

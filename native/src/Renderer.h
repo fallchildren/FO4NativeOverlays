@@ -28,6 +28,7 @@
 #include "Rain.h"
 #include "TextureWorker.h"
 #include "DefinitionWorker.h"
+#include "ShaderWorker.h"
 #include "GpuProfiler.h"
 #include "VisibilityProbe.h"
 #include "DirectionalLighting.h"
@@ -226,11 +227,12 @@ namespace ovl
 		RenderOverlay* FindInstance(const std::string& owner, std::int32_t handle);
 		std::int32_t _nextInstance{ 1 };
 		bool EnsurePipelineObjects();
-		void RecordShaderFailure(const std::string& source);
-
-		// Set when a compile failed, so it is not retried every frame.
-		std::string _failedShaderSource;
-		std::filesystem::file_time_type _failedShaderStamp{};
+		void PrepareShaderBytecode(const PipelineInputs& inputs);
+		// Device-independent bytecode survives device/session resets. Source edits
+		// supersede its ticket; only GPU object creation runs on rendering.
+		ShaderWorker _shaderWorker{CompileOverlayShaders};
+		PipelineInputs _shaderInputs{};
+		std::uint64_t _shaderTicket{};
 
 		void TickTime();
 		void TickBreath();

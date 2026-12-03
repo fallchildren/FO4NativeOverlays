@@ -47,6 +47,26 @@ See [instance reload](instances.md).
 - Failures have at most three attempts per layer, two seconds apart. Error text is
   for humans, not a stable parse format.
 
+## Shader preparation
+
+The external `layer.hlsl` is read and both shader stages are compiled by a
+CPU-only worker, started during renderer installation. Render hooks poll an
+immutable result; they never wait for `D3DCompile`. If preparation is still
+pending at first use, the overlay waits without blocking the game frame. GPU
+objects are still created on the render thread after bytecode is ready.
+
+Source timestamp changes supersede the pending ticket. There is at most one
+active compile and one coalesced latest request; an obsolete completion cannot
+publish into the replacement. Failed results are retained rather than compiled
+again on every frame. Device/session resets can reuse the same device-independent
+bytecode. A missing file still uses the basic-artwork fallback. Source reads are
+bounded to 1 MiB; runtime shader editing remains supported.
+
+The `pipeline objects created` log separates background source/VS/PS preparation
+from render-thread setup in milliseconds. Compilation off-thread removes one
+known synchronous stall, not all possible loading cost: driver object creation,
+the environment cube and indivisible DDS uploads can still take time.
+
 ## Budgets and limits
 
 Current fixed policy includes 16 definition jobs, 64 DDS tickets, 64 MiB of

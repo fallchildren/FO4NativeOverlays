@@ -28,7 +28,7 @@ PSC_HEADERS ?= $(ROOT)/scripts/Source
 PSC_FLAGS ?= $(BUILD)/native-api.flg
 PSC := scripts/Source/NativeOverlays.psc
 PEX := $(BUILD)/scripts/NativeOverlays.pex
-TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry
+TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry shader_worker
 HOST_TESTS := $(addprefix $(BUILD)/test_,$(TESTS))
 HOST_FLAGS := -std=c++20 -pthread -Wall -Wextra -O1
 HEADERS := $(wildcard native/src/*.h)
