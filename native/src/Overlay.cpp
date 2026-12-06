@@ -245,6 +245,100 @@ namespace ovl
 			}
 			if(out.glass.enabled && (out.breath || out.lighting || !out.normalMap.empty() || !out.materialMap.empty() || out.blend!=Blend::Normal))
 				return ctx.Fail("glass requires a dedicated unlit normal-blend aperture layer, not breath/material lighting");
+			if(const auto* glow=node.Find("nightVisionGlow")) {
+				if(!glow->IsObject() || !NumericFields(*glow,{"strength","radius","specular"},ctx))
+					return ctx.Fail("nightVisionGlow must be an object with finite numeric fields");
+				auto& config=out.nightVisionGlow;
+				config.strength=glow->GetFloat("strength",.75f);
+				config.radius=glow->GetFloat("radius",.35f);
+				config.specular=glow->GetFloat("specular",.03f);
+				if(config.strength<0.f || config.strength>4.f || config.radius<.02f || config.radius>1.f ||
+					config.specular<0.f || config.specular>.15f)
+					return ctx.Fail("nightVisionGlow requires strength 0..4, radius .02..1, specular 0...15");
+				if(const auto* centers=glow->Find("sourceCenters")) {
+					if(!centers->IsArray() || centers->AsArray().size()!=2)
+						return ctx.Fail("nightVisionGlow sourceCenters requires two UV pairs");
+					for(unsigned i=0;i<2;++i) {
+						const auto& pair=centers->AsArray()[i];
+						if(!pair.IsArray() || pair.AsArray().size()!=2)return ctx.Fail("nightVisionGlow sourceCenters requires two UV pairs");
+						for(unsigned j=0;j<2;++j) {
+							const auto& value=pair.AsArray()[j];
+							if(!value.IsNumber() || !std::isfinite(value.AsFloat()) || value.AsFloat()<0.f || value.AsFloat()>1.f)
+								return ctx.Fail("nightVisionGlow sourceCenters must be finite UVs in 0..1");
+							config.sourceCenters[i][j]=value.AsFloat();
+						}
+					}
+				}
+				if(!out.lighting || out.normalMap.empty() || out.materialMap.empty() || out.glass.enabled || out.breath || out.blend!=Blend::Normal)
+					return ctx.Fail("nightVisionGlow requires a lit normal/material layer, not glass, breath or additive artwork");
+			}
+			if(const auto* halo=node.Find("nightVisionHalation")) {
+				if(!halo->IsObject() || !NumericFields(*halo,{"strength","radius","threshold","knee"},ctx))
+					return ctx.Fail("nightVisionHalation requires finite numeric fields");
+				for(const auto& [key,value]:halo->AsObject()) {
+					if(key!="strength" && key!="radius" && key!="threshold" && key!="knee")return ctx.Fail("unknown nightVisionHalation field");
+				}
+				auto& h=out.nightVisionHalation;
+				h.strength=halo->GetFloat("strength",.25f);h.radius=halo->GetFloat("radius",.018f);
+				h.threshold=halo->GetFloat("threshold",.2f);h.knee=halo->GetFloat("knee",.06f);
+				if(!out.glass.enabled || h.strength<0 || h.strength>2 || h.radius<.002f || h.radius>.06f ||
+					h.threshold<0 || h.threshold>1 || h.knee<.001f || h.knee>.5f)
+					return ctx.Fail("nightVisionHalation requires glass, strength 0..2, radius .002...06, threshold 0..1, knee .001...5");
+			}
+			if(const auto* blood=node.Find("blood")) {
+				if(!blood->IsObject() || !NumericFields(*blood,{"maxOpacity","threshold"},ctx))
+					return ctx.Fail("blood requires finite numeric fields");
+				for(const auto& [key,value]:blood->AsObject()) {
+					if(key!="maxOpacity" && key!="threshold" && key!="flow" && key!="flowSpeed" && key!="flowMap" && key!="flowMask" && key!="varyPlacement" && key!="impactStamps" && key!="color")
+						return ctx.Fail("unknown blood field");
+				}
+				auto& b=out.blood;
+				b.enabled=true;
+				b.maxOpacity=blood->GetFloat("maxOpacity",.75f);
+				b.threshold=blood->GetFloat("threshold",.03f);
+				if(out.glass.enabled || out.blend!=Blend::Normal || out.breath)
+					return ctx.Fail("blood requires ordinary normal-blend artwork, not glass or breath");
+				if(b.maxOpacity<=0 || b.maxOpacity>1 || b.threshold<0 || b.threshold>=b.maxOpacity)
+					return ctx.Fail("blood requires maxOpacity 0..1 and threshold below it");
+				if(const auto* flow=blood->Find("flow")) {
+					if(!flow->IsBool())return ctx.Fail("blood flow must be a boolean");
+					b.flow=flow->AsBool();
+				}
+				if(const auto* variation=blood->Find("varyPlacement")) {
+					if(!variation->IsBool())return ctx.Fail("blood varyPlacement must be boolean");
+					b.varyPlacement=variation->AsBool();
+					if(b.varyPlacement&&!b.flow)return ctx.Fail("blood varyPlacement requires flow");
+				}
+				if(const auto* stamps=blood->Find("impactStamps")) {
+					if(!stamps->IsBool())return ctx.Fail("blood impactStamps must be boolean");
+					b.impactStamps=stamps->AsBool();
+					if(b.impactStamps&&(!b.flow||b.varyPlacement))return ctx.Fail("blood impactStamps requires flow and excludes episode variation");
+				}
+				if(const auto* mask=blood->Find("flowMask")) {
+					if(!mask->IsString()||mask->AsString().empty())return ctx.Fail("blood flowMask must be a path");
+					b.flowMask=mask->AsString();
+					if(!b.flow)return ctx.Fail("blood flowMask requires flow");
+				}
+				if(const auto* map=blood->Find("flowMap")) {
+					if(!map->IsString()||map->AsString().empty())return ctx.Fail("blood flowMap must be a path");
+					b.flowMap=map->AsString();
+					if(!b.flow)return ctx.Fail("blood flowMap requires flow");
+				}
+				if(const auto* colour=blood->Find("color")) {
+					if(!colour->IsArray()||colour->AsArray().size()!=3)return ctx.Fail("blood color requires three numbers");
+					for(unsigned c=0;c<3;++c) {
+						const auto& value=colour->AsArray()[c];
+						if(!value.IsNumber()||!std::isfinite(value.AsFloat())||value.AsFloat()<0.f||value.AsFloat()>1.f)
+							return ctx.Fail("blood color must be finite in 0..1");
+						b.color[c]=value.AsFloat();
+					}
+				}
+				if(b.impactStamps&&(b.flowMap.empty()||b.flowMask.empty()))return ctx.Fail("blood impactStamps requires flowMap and flowMask atlases");
+				if(b.flow && (out.lighting || !out.normalMap.empty()))return ctx.Fail("blood flow requires unlit artwork");
+				b.flowSpeed=blood->GetFloat("flowSpeed",1.f);
+				if(!(b.flowSpeed>=0.f && b.flowSpeed<=4.f))
+					return ctx.Fail("blood flowSpeed must be 0..4");
+			}
 			if (const auto* timeline = node.Find("opacityTimeline")) {
 				if (!timeline->IsObject()) return ctx.Fail("opacityTimeline must be an object");
 				const auto* keys = timeline->Find("keys");
@@ -298,6 +392,11 @@ namespace ovl
 		if(const auto* version=root.Find("schemaVersion");version && (!version->IsNumber() || version->AsDouble()!=1))return ctx.Fail("unsupported schemaVersion; only version 1 is supported");
 		if(const auto* name=root.Find("name");name && (!name->IsString() || !SafeText(name->AsString(),256)))return ctx.Fail("name must be a bounded string without control characters");
 		out.name = root.GetString("name");
+		if(const auto* tone=root.Find("nightVisionTone")) {
+			if(!tone->IsString() || (tone->AsString()!="legacy" && tone->AsString()!="reference"))
+				return ctx.Fail("nightVisionTone must be legacy or reference");
+			out.referenceNightVisionTone=tone->AsString()=="reference";
+		}
 
 		if (const auto* match = root.Find("match")) {
 			if(!match->IsObject())return ctx.Fail("match must be an object");
@@ -417,6 +516,9 @@ namespace ovl
 			return false;
 		}
 
+		for(const auto& layer:out.layers)
+			if(layer.nightVisionGlow.strength>0.f && !out.layers.front().glass.enabled)
+				return ctx.Fail("nightVisionGlow requires this definition's first layer to be glass");
 		return true;
 	}
 }

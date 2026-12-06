@@ -1,5 +1,6 @@
 # Generated builds, scripts and release archives (same policy as MuffledHelmets).
 /build/
+/Data/ShaderCache/
 *.pex
 *.7z
 *.zip

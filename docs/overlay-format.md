@@ -56,6 +56,43 @@ these fields. The historical field spellings remain parseable:
 | `form` | Reserved plugin/form hint; not resolved by native rendering. |
 | `modelPath` | Historical model-path hint; no legacy-framework adapter is implemented. |
 
+## Blood-flow artwork
+
+An ordinary unlit layer may specify `blood` with `maxOpacity` (0..1), `threshold`
+(below maxOpacity), `flow` (boolean), `flowSpeed` (0..4), `flowMap`, `flowMask`, `varyPlacement`, `impactStamps` and `color`.
+Opacity is gated by the runtime blood level; `flowSpeed: 0` leaves static artwork.
+`color` is the runnel colour, three encoded RGB numbers in 0..1, default
+`[0.34, 0.035, 0.03]`. The static splash keeps its authored colour. A layer-level
+`tint` is not a supported field and does not colour blood.
+
+`flowMap` requires `flow: true` and uses the same **linear** data codec as the
+Toadstorm rain rivulets: RG normals, BA flow-vector controls. It occupies t3 only
+on the blood artwork layer. The same dual-phase advection helper drives water and
+blood; blood runs at one quarter speed. Flowing blood cannot be glass, breath,
+additive or normal-lit artwork. Ordinary lighting/rain parameters never select
+the blood shader branch. Optional `flowMask` (requires flow) is linear R data
+bound at t1 on flowing blood only; it authors where extra runs may spread. Without
+it extra flow is confined to static splash alpha. A soft downstream mask can be
+baked from that alpha offline instead of sparse runtime searching. A white mask
+explicitly permits flow everywhere, so it must be authored conservatively.
+
+`varyPlacement` (default false, requires flow) latches bounded mirroring/cropping
+per wet episode and holds it until the level clears. It is not per-hit stacking
+and does not improve the coarse detector's ownership attribution. Splash, mask
+and flow receive the same UV transform; vertical direction stays downward. Other
+layers and static normal-lit blood retain their existing resource bindings.
+Mapped runs taper earlier than static residue. Existing engine gating remains;
+this is coloured coverage, not refraction or transport of conserved fluid.
+
+`impactStamps` (default false, unreleased development extension) requires flow,
+flowMap and flowMask, excludes varyPlacement, and expects matching 2x2 shape/wet
+atlases. The new physical-player-hit source creates at most two independent marks
+with 30-second lifetimes; oldest replacement and a half-layer opacity budget bound
+accumulation. Existing marks do not jitter. This approximates a bloody physical
+hit; it is not a native screen-splatter notification. No engine objects are
+retained and no global effect containers are scanned. Save/load clears transient
+marks. Use the matching newer DLL; published 2.0.0 does not implement this mode.
+
 ## `when`
 
 | Field | Default | Meaning |
@@ -64,9 +101,33 @@ these fields. The historical field spellings remain parseable:
 | `thirdPerson` | `false` | Show in third person. Normally you do not want this. |
 | `hideIn` | `[]` | Menu names that hide the overlay while open, e.g. `"pipboy"`, `"dialogue"`, `"terminal"`, `"console"`. |
 
-These fields also remain metadata, not enforced native visibility policy.
-Papyrus owns menu/camera visibility and changes instance state without reloading
-its resources. See [instances](instances.md) and the [integration guide](integration.md).
+In the newer development build, `firstPerson`/`thirdPerson` are enforced at the
+native draw boundary as well as requested instance visibility. First-person-only
+artwork is hidden as soon as the engine camera is not state 0, including transition
+states; third-person-only artwork requires state 8. Enabling both leaves camera
+filtering unrestricted; disabling both hides it. Unavailable camera state fails
+closed for camera-specific artwork. This does not wait for a Papyrus callback or
+fade. Camera-specific artwork fades back in over 200 ms on native frame time;
+this separate multiplier does not change requested instance opacity and does not
+advance while its resources are not active. Repeated draw observations do not
+restart it. Both-camera definitions remain unrestricted without this extra fade.
+Explicit visibility/opacity still apply, and resources are not unloaded.
+
+`hideIn` remains metadata: the consumer's Papyrus script owns menu policy. The
+published 2.0.0 DLL did not enforce these camera fields natively. See
+[instances](instances.md) and the [integration guide](integration.md).
+
+## `nightVisionTone` (development extension)
+
+Optional root string: `"legacy"` (default) or `"reference"`. A ready, visible
+aperture owner selecting `reference` requests the approved static world-NV tone
+profile during successful automatic replacement. It needs no developer control
+file. Omitting it preserves legacy behaviour for other overlays. This does not
+retune illumination, eye-adaptation timing or the game fallback.
+
+The developer-only `nvReferenceTone` boolean, if explicitly present and scoped
+to the owner, overrides the preset for A/B tests. Missing/invalid controls leave
+the preset authoritative. The extension requires a matching post-2.0.0 build.
 
 ## `layers`
 
@@ -91,6 +152,14 @@ order, first entry at the back.
 | `motionGroup` | empty | Named native motion profile; empty uses root `motion`. |
 | `scriptTint` | `false` | Ordinary layers multiply texture RGB by Papyrus RGB parameters; a `glass` aperture instead uses that colour as transmission hue. Alpha is independent. |
 | `oversized` | `true` | Pad the quad by the maximum motion offset so a shifting layer never exposes an edge. Turn off only for corner-pinned elements. |
+
+### Development extension: `nightVisionGlow`
+
+A post-2.0.0 prototype adds an optional `nightVisionGlow` object on structural,
+normal-lit material layers. It requires the definition's first glass aperture;
+absence leaves the existing path unchanged. This is not supported by the
+published 2.0.0 DLL. See [NV interior glow](night-vision-glow.md) for validation,
+parameters, matching shader requirements and rendering limitations.
 
 ### Anchors
 

@@ -66,14 +66,36 @@ unsigned char Encode(float value) {
                              : 1.055f * std::pow(value, 1.f / 2.4f) - .055f;
   return static_cast<unsigned char>(std::clamp(value, 0.f, 1.f) * 255 + .5f);
 }
+#include "GpuProfilingStudy.inl"
+#include "NightVisionGlowStudy.inl"
+#include "EngineReadValidationStudy.inl"
 int main(int argc, char **argv) {
   try {
+    if(CheckEngineReadValidation())return 1;
+    std::cout<<std::flush;
     std::filesystem::path shaderSource="native/src/shaders/layer.hlsl";
     for(int n=1;n+1<argc;++n)if(std::string(argv[n])=="--shader")shaderSource=argv[n+1];
     const auto source = Read(shaderSource);
     const bool materialOnly=source.find("#define NATIVE_OVERLAYS_MATERIAL_ONLY 1")!=std::string::npos;
     auto vs = Compile(source, "VSMain", "vs_5_0"),
          ps = Compile(source, "PSMain", "ps_5_0");
+    ComPtr<ID3DBlob> glowCode,glowMaskCode,haloCode,artworkCode,referenceCode;
+    if(source.find("#define NATIVE_OVERLAYS_ARTWORK_ABI 1")!=std::string::npos) {
+      artworkCode=Compile("#define NATIVE_OVERLAYS_ARTWORK_ONLY 1\n"+source,"PSArtwork","ps_5_0");
+      ComPtr<ID3D11ShaderReflection> reflection;HR(D3DReflect(artworkCode->GetBufferPointer(),artworkCode->GetBufferSize(),IID_PPV_ARGS(&reflection)),"artwork reflection");
+      D3D11_SHADER_DESC desc{};HR(reflection->GetDesc(&desc),"artwork stats");
+      for(unsigned i=0;i<desc.BoundResources;++i){D3D11_SHADER_INPUT_BIND_DESC b{};HR(reflection->GetResourceBindingDesc(i,&b),"artwork binding");
+        if((b.Type==D3D_SIT_CBUFFER&&b.BindPoint!=0)||(b.Type==D3D_SIT_TEXTURE&&b.BindPoint>=4))throw std::runtime_error("artwork specialization retained structural/NV resources");}
+      D3D11_SHADER_BUFFER_DESC cb{};HR(reflection->GetConstantBufferByName("Quad")->GetDesc(&cb),"artwork Quad");if(cb.Size!=272)throw std::runtime_error("artwork Quad ABI");
+      std::cout<<"PASS artwork specialization: Quad272, no engine/NV/cube/emission bindings; instructions="<<desc.InstructionCount<<" temps="<<desc.TempRegisterCount;
+      ComPtr<ID3D11ShaderReflection> fullReflection;HR(D3DReflect(ps->GetBufferPointer(),ps->GetBufferSize(),IID_PPV_ARGS(&fullReflection)),"structural reflection");
+      D3D11_SHADER_DESC fullDesc{};HR(fullReflection->GetDesc(&fullDesc),"structural stats");
+      std::cout<<" structuralInstructions="<<fullDesc.InstructionCount<<'\n';
+    }
+    if(source.find("#define NATIVE_OVERLAYS_NV_GLOW_ABI 1")!=std::string::npos) {
+      glowCode=Compile(source,"NVGlowPS","ps_5_0");glowMaskCode=Compile(source,"NVGlowMaskPS","ps_5_0");
+      if(source.find("#define NATIVE_OVERLAYS_NV_HALATION_ABI 1")!=std::string::npos)haloCode=Compile(source,"NVHaloPS","ps_5_0");
+    }
     ComPtr<ID3D11ShaderReflection> reflect;
     HR(D3DReflect(ps->GetBufferPointer(), ps->GetBufferSize(),
                   __uuidof(ID3D11ShaderReflection),
@@ -126,15 +148,29 @@ int main(int argc, char **argv) {
       throw std::runtime_error("missing glass ABI 3 marker");
     std::cout << "PASS: actual VS/PS D3DCompile; Quad ABI 272 bytes, scene "
                  "t3, Toadstorm droplets t1 and rivulets t2, ABI 3\n";
+    if(glowCode) {
+      D3D11_SHADER_BUFFER_DESC d{};
+      HR(reflect->GetConstantBufferByName("NightVisionGlow")->GetDesc(&d),"NV glow buffer");
+      if(d.Size!=sizeof(ovl::ShaderNightVisionGlowConstants))throw std::runtime_error("NV glow buffer ABI size mismatch");
+      HR(reflect->GetResourceBindingDescByName("NightVisionGlow",&binding),"NV glow slot");
+      if(binding.BindPoint!=3)throw std::runtime_error("NV glow CB slot mismatch");
+      HR(reflect->GetResourceBindingDescByName("nightVisionEmission",&binding),"NV emission slot");
+      if(binding.BindPoint!=5)throw std::runtime_error("NV emission SRV slot mismatch");
+      std::cout<<"PASS: NV extraction/mask D3DCompile; independent b3 ABI 64 bytes, emission t5\n";
+    }
     // Accepted Toadstorm maps, not the obsolete pre-Toadstorm glass fixture.
     std::filesystem::path fixtureRoot="build/toadstorm-preview";
     if(source.find("#define NATIVE_OVERLAYS_MATERIAL_ABI 3")==std::string::npos)
       throw std::runtime_error("missing material ABI 3 marker");
-    bool browVisibilityStudy=false;
+    bool browVisibilityStudy=false,nvGlowStudy=false;
+    std::filesystem::path nvGlowAssets,referenceShader;
     bool compileOnly=false, materialStudy=false, directionalStudy=false, engineStudy=false, specularStudy=false, materialV2Study=false, diagnosticStudy=false, worldLightingStudy=false, viewProjectionStudy=false;
     bool useSpecularChannel=true;
     for(int n=1;n<argc;++n) {
-      if(std::string(argv[n])=="--brow-visibility-study"){browVisibilityStudy=true;engineStudy=true;worldLightingStudy=true;}
+      if(std::string(argv[n])=="--nv-glow-study")nvGlowStudy=true;
+      else if(std::string(argv[n])=="--shader-reference"&&n+1<argc)referenceShader=argv[++n];
+      else if(std::string(argv[n])=="--nv-glow-assets" && n+1<argc){nvGlowStudy=true;nvGlowAssets=argv[++n];}
+      else if(std::string(argv[n])=="--brow-visibility-study"){browVisibilityStudy=true;engineStudy=true;worldLightingStudy=true;}
       else if(std::string(argv[n])=="--compile-only")compileOnly=true;
       else if(std::string(argv[n])=="--root" && n+1<argc)fixtureRoot=argv[++n];
       else if(std::string(argv[n])=="--shader" && n+1<argc)++n;
@@ -149,6 +185,11 @@ int main(int argc, char **argv) {
       else throw std::runtime_error("expected --compile-only, --material-study, --directional-study or --root PATH");
     }
     if(compileOnly)return 0;
+    if(!referenceShader.empty())referenceCode=Compile(Read(referenceShader),"PSMain","ps_5_0");
+    if(nvGlowStudy) {
+      if(!glowCode || !glowMaskCode)throw std::runtime_error("NV glow entries missing");
+      return CheckNightVisionGlow(vs.Get(),ps.Get(),glowCode.Get(),glowMaskCode.Get(),haloCode.Get(),nvGlowAssets,artworkCode.Get(),referenceCode.Get());
+    }
     if(materialStudy || directionalStudy || engineStudy || specularStudy){W=2560;H=1440;}
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -160,6 +201,7 @@ int main(int argc, char **argv) {
       hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
                              0, D3D11_SDK_VERSION, &device, &level, &context);
     HR(hr, "offscreen device");
+    if(CheckGpuProfiling(device.Get(),context.Get()))return 1;
     ComPtr<ID3D11VertexShader> vertex;
     ComPtr<ID3D11PixelShader> pixel;
     HR(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(),

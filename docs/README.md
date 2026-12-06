@@ -29,6 +29,7 @@ content and gameplay policy.
 | [Transitions](transitions.md) | Instance fades and caller-managed release/cross-fades |
 | [Textures and resources](resources.md) | DDS bounds, readiness, cache/reload semantics and errors |
 | [Automatic night vision](night-vision.md) | Supported sources and additional exact identities |
+| [NV interior glow prototype](night-vision-glow.md) | Opt-in NV-driven material illumination, not bloom |
 | [Runtime settings](settings.md) | Startup settings, defaults and diagnostics |
 
 The authoritative typed declarations are in

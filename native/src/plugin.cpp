@@ -14,6 +14,7 @@
 #include "REX/LOG.h"
 
 #include "DrawPoint.h"
+#include "BloodProbe.h"
 #include "Papyrus.h"
 #include "Renderer.h"
 #include "MovementInputs.h"
@@ -34,6 +35,7 @@ namespace
 		case F4SE::MessagingInterface::kGameDataReady:
 			{
 				REX::INFO("game data ready");
+				try {ovl::InstallBloodHitListener();}catch(...){REX::WARN("blood hits: registration failed; no scan fallback");}
 
 				auto* renderer = ovl::Renderer::GetSingleton();
 
@@ -74,18 +76,23 @@ namespace
 			}
 			break;
 		case F4SE::MessagingInterface::kPreLoadGame:
+			ovl::SetBloodHitSession(false);
 			ovl::ResetNightVisionEvaluationProbe(false);
 			ovl::ResetMovementInputs(false);
 			ovl::Renderer::GetSingleton()->ResetSession();
 			ovl::Renderer::GetSingleton()->ResetMotion();
 			break;
 		case F4SE::MessagingInterface::kPostLoadGame:
+			try {ovl::InstallBloodHitListener();}catch(...){REX::WARN("blood hits: post-load registration failed");}
+			ovl::SetBloodHitSession(true);
 			ovl::ResetNightVisionEvaluationProbe(true);
 			ovl::ResetMovementInputs(true);
 			ovl::Renderer::GetSingleton()->ResetMotion();
 			REX::INFO("post load game");
 			break;
 		case F4SE::MessagingInterface::kNewGame:
+			try {ovl::InstallBloodHitListener();}catch(...){REX::WARN("blood hits: new-game registration failed");}
+			ovl::SetBloodHitSession(true);
 			ovl::ResetNightVisionEvaluationProbe(true);
 			ovl::ResetMovementInputs(true);
 			ovl::Renderer::GetSingleton()->ResetSession();

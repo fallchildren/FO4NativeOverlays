@@ -11,7 +11,29 @@ int main() {
     const auto check=[&](bool ok,const char* message){++checks;if(!ok){++failures;std::printf("FAIL %s\n",message);}};
     const std::string prefix=R"({"schemaVersion":1,"enabled":true,"owner":"fixture",)";
     MaterialDiagnosticControl control;
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"profile":true})",control)&&control.profile&&!control.enabled,"profiling request is explicit and independent of debug shading");
+    check(!ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"profile":2})",control),"profiling request requires a boolean");
     check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1})",control) && !control.enabled,"absent controls mean normal shading");
+    check(control.nvGlow==NVGlowMode::On,"glow default preserves definition opt-in");
+    check(!control.sampleNVGlow,"numeric GPU diagnostic defaults off");
+    check(!control.nvHalationBoost&&control.HalationGainFor("fixture")==1,"optical diagnostic boost defaults off");
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"owner":"fixture","nvHalationBoost":true})",control) &&
+        !control.enabled && control.HalationGainFor("fixture")==16 && control.HalationGainFor("other")==1,"optical boost is explicit owner-scoped and independent of material views");
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"nvHalationBoost":false})",control) && control.HalationGainFor("fixture")==1,"disabling optical boost restores exact production gain");
+    check(!control.nvReferenceTone,"world reference tone defaults off");
+    check(!control.nvReferenceToneOverride && control.ReferenceToneFor("fixture",true),"missing debug override uses supported preset");
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"owner":"fixture","nvReferenceTone":false})",control) &&
+      !control.ReferenceToneFor("fixture",true) && control.ReferenceToneFor("other",true),"explicit false overrides only selected owner's reference preset");
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1})",control) && control.ReferenceToneFor("fixture",true),"removing debug key restores preset instead of disabling it");
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"enabled":false,"owner":"fixture","nvReferenceTone":true})",control) &&
+        !control.enabled && control.ReferenceToneFor("fixture") && !control.ReferenceToneFor("another-owner"),"world reference tone independent of debug views, owner-scoped");
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"sampleNVGlow":true})",control) && control.sampleNVGlow,"numeric diagnostic explicitly opt in");
+    for(auto mode:{NVGlowMode::Off,NVGlowMode::SourceOnly,NVGlowMode::On}) {
+        check(ParseMaterialDiagnosticControl(std::string(R"({"schemaVersion":1,"nvGlow":")")+NVGlowModeName(mode)+"\"}",control) &&
+            !control.enabled && control.GlowModeFor("any-owner")==mode,"NV isolation works without enabling material diagnostic views");
+    }
+    check(ParseMaterialDiagnosticControl(R"({"schemaVersion":1,"owner":"fixture","enabled":false,"nvGlow":"off"})",control) &&
+        control.GlowModeFor("fixture")==NVGlowMode::Off && control.GlowModeFor("another-owner")==NVGlowMode::On,"glow isolation is owner scoped");
     for(unsigned mode=0;mode<kMaterialDiagnosticModes.size();++mode) {
         check(ParseMaterialDiagnosticControl(prefix+"\"mode\":\""+std::string(kMaterialDiagnosticModes[mode])+"\"}",control) && control.mode==mode,"all exact diagnostic modes accepted");
     }
@@ -21,7 +43,7 @@ int main() {
     for(const auto& bad:{std::string(""),std::string("[]"),std::string("{\"schemaVersion\":2}"),
         std::string("{\"schemaVersion\":1,\"enabled\":true}"),prefix+"\"mode\":\"bogus\"}",
         prefix+"\"source\":\"local-4\"}",prefix+"\"exposureStops\":8.01}",prefix+"\"exposureStops\":1e300}",
-        prefix+"\"flatNormals\":1}",prefix+"\"enabledTypo\":true}",std::string(4097,'x'),
+        prefix+"\"flatNormals\":1}",prefix+"\"enabledTypo\":true}",prefix+"\"nvGlow\":true}",prefix+"\"nvHalationBoost\":16}",prefix+"\"nvReferenceTone\":1}",prefix+"\"note\":\""+std::string(257,'x')+"\"}",prefix+"\"sampleNVGlow\":1}",prefix+"\"nvGlow\":\"bogus\"}",std::string(4097,'x'),
         std::string("{\"schemaVersion\":1,\"owner\":\"bad\\u0000owner\"}")}) {
         control.enabled=true;
         check(!ParseMaterialDiagnosticControl(bad,control) && !control.enabled,"invalid input fails safe, not last debug state");
@@ -62,6 +84,13 @@ int main() {
         return false;
     };
     check(wait([](auto s){return s.control.mode==1 && s.revision>0;}),"worker publishes without render-thread I/O");
+    const auto previousRevision=watcher.Snapshot().revision;
+    {std::ofstream file(path);file<<prefix<<R"("mode":"normals","note":"request-second-sample"})";}
+    check(wait([&](auto s){return s.status==MaterialDiagnosticStatus::Ready && s.control.mode==1 &&
+        std::string(s.control.note.data())=="request-second-sample" && s.revision>previousRevision;}),"changing only note publishes a fresh diagnostic request");
+    const auto noted=watcher.Snapshot().control;
+    check(ParseMaterialDiagnosticControl(prefix+R"("mode":"normals","note":"request-third-sample"})",control) &&
+        control!=noted,"note participates in control comparison");
     {std::ofstream file(path);file<<"invalid";}
     check(wait([](auto s){return s.status==MaterialDiagnosticStatus::Invalid && !s.control.enabled;}),"invalid file clears debug");
     std::filesystem::remove(path);

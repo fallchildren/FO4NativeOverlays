@@ -110,7 +110,8 @@ def check_inputs(root, version, source_url):
     if f'#define NO_VERSION_STRING "{version}"' not in header:
         raise ValueError('native version header does not match release')
     settings = json.loads(payloads['Data/F4SE/Plugins/NativeOverlays/settings.json'])
-    defaults = dict(schemaVersion=1, engineLighting=True, nightVision=True, diagnostics=False)
+    defaults = dict(schemaVersion=1, engineLighting=True, nightVision=True, diagnostics=False,
+                        bloodProbe=False, residentBudgetMiB=256, lightingReadCache=True)
     if settings != defaults or any(type(settings[key]) is not type(value) for key, value in defaults.items()):
         raise ValueError('release settings must match production defaults')
     inputs = json.loads((root / 'config/release-inputs.json').read_text())

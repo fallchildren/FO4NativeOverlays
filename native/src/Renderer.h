@@ -30,12 +30,16 @@
 #include "DefinitionWorker.h"
 #include "ShaderWorker.h"
 #include "GpuProfiler.h"
+#include "DiagnosticCapture.h"
 #include "VisibilityProbe.h"
 #include "DirectionalLighting.h"
 #include "EngineLighting.h"
 #include "MaterialDiagnostics.h"
 #include "MaterialScene.h"
+#include "NightVisionGlowField.h"
 #include "NightVision.h"
+#include "CameraVisibility.h"
+#include "BloodAppearance.h"
 #include "NightVisionEvaluation.h"
 #include <unordered_set>
 #include <unordered_map>
@@ -49,11 +53,12 @@ namespace ovl
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> texture;
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> normalMap;
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> materialMap;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowMap, flowMask;
 		// Preparation readiness, not proof of presentation. Staged views can be
 		// complete while another layer still prevents the overlay-wide commit.
 		bool loaded{ false };
 		// Complete replacement set is committed atomically; old views survive reload.
-		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> stagedTexture, stagedNormal, stagedMaterial;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> stagedTexture, stagedNormal, stagedMaterial, stagedFlow, stagedFlowMask;
 		LoadRetry retry;
 		float timelineTime{ 0.0f };
 	};
@@ -72,6 +77,8 @@ namespace ovl
 		bool lightOverride[2]{}, ambientOverride{}, autoLightOverride{};
 		bool visible{ true };
 		OpacityTransition opacity;
+		CameraVisibilityTransition cameraVisibility;
+		BloodAppearance bloodAppearance;
 		float params[4]{ 1, 1, 1, 0 };
 		std::vector<RenderLayer> layers;
 		bool active{ false }; // has a committed complete set; kept true during reload
@@ -80,6 +87,12 @@ namespace ovl
 		Breath breath;
 		Rain rain;
 		InteriorLightingState interiorLighting;
+		NightVisionGlowField glowField;
+		NightVisionHaloField haloField;
+		const char* haloAuditOutcome{"not-requested"};
+		std::uint64_t haloAuditRevision{};
+		double haloAuditNext{};
+		ShaderQuadConstants glowSourceQuad{};
 		EnvironmentLightState environmentLighting;
 		std::map<std::string, ViewMotion> groupMotion;
 	};
@@ -203,6 +216,11 @@ namespace ovl
 		void DrawFrame(IDXGISwapChain* swapChain);
 
 	private:
+		void SetProfilingEnabledLocked(bool enabled);
+		std::string ProfilingStatsLocked() const;
+		void TickDiagnosticProfiling();
+		DiagnosticCapture _diagnosticCapture;
+		std::uint64_t _materialCopyCount{},_materialCopyFailures{};
 		Renderer() = default;
 #ifdef NATIVE_OVERLAYS_TESTS
 		friend struct RendererTestAccess;
@@ -258,7 +276,7 @@ namespace ovl
 		bool _nvProbe{};
 		double _nvProbePoll{}, _nvProbeLog{}, _nvProbeChangeLog{};
 		bool _nvReplace{}; NVReplacementState _nvState{}; ShaderNightVisionConstants _nvConstants{};
-		bool _nvSubmitted{}, _sceneLinear{}; double _nvPassLog{}; int _nvPassLogged{}; int _nvBindLogged{}; double _sceneProbeNext{};
+		bool _nvSubmitted{}, _sceneLinear{}; double _nvPassLog{}; int _nvPassLogged{}; int _nvBindLogged{}; int _nvToneLogged{-1}; double _sceneProbeNext{};
 		NightVisionProbeSample _nvLastLogged;
 		void TickMotion();
 		float _motionIntensity{ 1.0f };
@@ -273,6 +291,9 @@ namespace ovl
 		void TrimTextureCache(std::size_t incoming = 0);
 		void PruneTextureRequests();
 		static bool Drawable(const RenderLayer& layer);
+		// Engine-driven blood: 0 hides the layer, otherwise scales it by the level
+		// the game reports, capped by the authored ceiling.
+		static float BloodFactor(const RenderLayer& layer);
 		struct CachedTexture
 		{
 			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
@@ -291,7 +312,8 @@ namespace ovl
 		TextureWorker _textureWorker;
 		std::uint64_t _textureUseSerial{ 0 }, _uploadCount{};
 		double _lastUploadMs{}, _maxUploadMs{};
-		static constexpr std::size_t kCacheBytes=128*1024*1024, kResidentBytes=256*1024*1024;
+		static constexpr std::size_t kCacheBytes=128*1024*1024;
+		std::size_t ResidentBudgetBytes() const noexcept;
 
 		// Draws all ready layers into `target`, saving and restoring every
 		// pipeline state it touches.
@@ -299,7 +321,11 @@ namespace ovl
 
 		// The draw itself, assuming state is already saved.
 		void DrawBoundLayers(ID3D11RenderTargetView* target, unsigned width, unsigned height);
-		bool DrawNightVisionPass(ID3D11RenderTargetView* target);
+		bool DrawNightVisionPass(ID3D11RenderTargetView* target,bool referenceTone);
+		void PrepareNightVisionGlow(unsigned width,unsigned height,
+			const MaterialProjection* projection,const MaterialDiagnosticControl& diagnostic,std::uint64_t diagnosticRevision);
+		void DrawNightVisionHalation(RenderOverlay& overlay,ID3D11RenderTargetView* target,
+			unsigned width,unsigned height,const MaterialDiagnosticControl& diagnostic,std::uint64_t revision);
 		void ProbeSceneCopy();
 		void LogProbeTexels(ID3D11Texture2D* texture, const char* what);
 
@@ -342,7 +368,11 @@ namespace ovl
 		std::filesystem::file_time_type _shaderStamp{};
 
 		Microsoft::WRL::ComPtr<ID3D11VertexShader> _vs;
-		Microsoft::WRL::ComPtr<ID3D11PixelShader> _ps;
+		Microsoft::WRL::ComPtr<ID3D11PixelShader> _ps, _artworkPS;
+		std::uint64_t _profileLayoutEpoch{};
+		Microsoft::WRL::ComPtr<ID3D11PixelShader> _glowPS, _glowMaskPS, _haloPS;
+		Microsoft::WRL::ComPtr<ID3D11BlendState> _glowMaskBlend, _haloBlend;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> _glowCB;
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> _layout;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> _sampler;
 		Microsoft::WRL::ComPtr<ID3D11BlendState> _blendNormal;

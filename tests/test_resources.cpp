@@ -157,7 +157,7 @@ void AtomicSets()
 	struct Layer
 	{
 		bool loaded{};
-		Ptr texture, normalMap, materialMap, stagedTexture, stagedNormal, stagedMaterial;
+		Ptr texture, normalMap, materialMap, flowMap, flowMask, stagedTexture, stagedNormal, stagedMaterial, stagedFlow, stagedFlowMask;
 		ovl::LoadRetry retry;
 	};
 	auto pointer = [](int v) { return std::make_shared<int>(v); };
@@ -167,12 +167,14 @@ void AtomicSets()
 		l.texture = pointer(1);
 		l.normalMap = pointer(2);
 		l.materialMap = pointer(3);
+		l.flowMask = pointer(7);
+		l.stagedFlowMask = pointer(8);
 		l.stagedTexture = pointer(4);
 		l.stagedNormal = pointer(5);
 		l.stagedMaterial = pointer(6);
 	}
 	layers[0].loaded = true;
-	Check(!ovl::CommitPreparedTextures(layers) && *layers[0].texture == 1 && *layers[1].materialMap == 3,
+	Check(!ovl::CommitPreparedTextures(layers) && *layers[0].texture == 1 && *layers[1].materialMap == 3 && *layers[0].flowMask==7,
 		  "incomplete replacement retains every old layer and data map");
 	for (int i = 0; i < 3; ++i)
 		layers[1].retry.Failed(i * 2);
@@ -181,7 +183,7 @@ void AtomicSets()
 	layers[1].retry = {};
 	layers[1].loaded = true;
 	Check(ovl::CommitPreparedTextures(layers) && *layers[0].texture == 4 && *layers[1].normalMap == 5 &&
-			  *layers[1].materialMap == 6,
+			  *layers[1].materialMap == 6 && *layers[0].flowMask==8 && !layers[0].stagedFlowMask,
 		  "all complete layers commit together");
 	Check(!layers[0].stagedTexture && ovl::CommitPreparedTextures(layers) && *layers[0].texture == 4,
 		  "completed set is idempotent on later frames");

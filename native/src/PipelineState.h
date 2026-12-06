@@ -40,11 +40,12 @@ class PipelineState
 		c->GSGetShader(&_gs.object, _gs.classes.data(), &_gs.count);
 		c->HSGetShader(&_hs.object, _hs.classes.data(), &_hs.count);
 		c->DSGetShader(&_ds.object, _ds.classes.data(), &_ds.count);
-		c->PSGetShaderResources(0, 5, _srvs.data());
+		c->PSGetShaderResources(0, 6, _srvs.data());
 		c->PSGetSamplers(0, 1, &_sampler);
 		c->PSGetConstantBuffers(0, 1, _pscb[0].GetAddressOf());
 		c->PSGetConstantBuffers(1, 1, _pscb[1].GetAddressOf());
 		c->PSGetConstantBuffers(2, 1, _pscb[2].GetAddressOf());
+		c->PSGetConstantBuffers(3, 1, _pscb[3].GetAddressOf());
 		c->VSGetConstantBuffers(0, 1, &_vscb);
 		c->IAGetInputLayout(&_layout);
 		c->IAGetPrimitiveTopology(&_topology);
@@ -93,10 +94,10 @@ class PipelineState
 		_c->GSSetShader(_gs.object.Get(), _gs.classes.data(), _gs.count);
 		_c->HSSetShader(_hs.object.Get(), _hs.classes.data(), _hs.count);
 		_c->DSSetShader(_ds.object.Get(), _ds.classes.data(), _ds.count);
-		_c->PSSetShaderResources(0, 5, _srvs.data());
+		_c->PSSetShaderResources(0, 6, _srvs.data());
 		_c->PSSetSamplers(0, 1, _sampler.GetAddressOf());
-		ID3D11Buffer* psBuffers[3]{ _pscb[0].Get(), _pscb[1].Get(), _pscb[2].Get() };
-		_c->PSSetConstantBuffers(0, 3, psBuffers);
+		ID3D11Buffer* psBuffers[4]{ _pscb[0].Get(), _pscb[1].Get(), _pscb[2].Get(), _pscb[3].Get() };
+		_c->PSSetConstantBuffers(0, 4, psBuffers);
 		_c->VSSetConstantBuffers(0, 1, _vscb.GetAddressOf());
 		_c->IASetInputLayout(_layout.Get());
 		_c->IASetPrimitiveTopology(_topology);
@@ -114,7 +115,7 @@ class PipelineState
 	std::array<ID3D11RenderTargetView *, 8> _rtvs{};
 	std::array<ID3D11UnorderedAccessView *, 64> _uavs{};
 	UINT _uavCount{};
-	std::array<ID3D11ShaderResourceView *, 5> _srvs{};
+	std::array<ID3D11ShaderResourceView *, 6> _srvs{};
 	std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> _viewports{};
 	UINT _viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
 	Microsoft::WRL::ComPtr<ID3D11DepthStencilView> _dsv;
@@ -122,8 +123,8 @@ class PipelineState
 	Microsoft::WRL::ComPtr<ID3D11DepthStencilState> _depth;
 	Microsoft::WRL::ComPtr<ID3D11BlendState> _blend;
 	Microsoft::WRL::ComPtr<ID3D11SamplerState> _sampler;
-	// Quad b0, engine lighting b1, evaluated night vision b2.
-	std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, 3> _pscb;
+	// Quad b0, engine lighting b1, evaluated night vision b2, NV emission b3.
+	std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, 4> _pscb;
 	Microsoft::WRL::ComPtr<ID3D11Buffer> _vscb, _index, _vertex;
 	Microsoft::WRL::ComPtr<ID3D11InputLayout> _layout;
 	D3D11_PRIMITIVE_TOPOLOGY _topology{};

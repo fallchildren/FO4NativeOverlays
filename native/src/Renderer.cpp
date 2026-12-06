@@ -5,6 +5,8 @@
 //   3. Windows/D3D headers
 //   4. the C++ standard library
 #include "Renderer.h"
+#include "BloodFlow.h"
+#include "BloodProbe.h"
 
 // No RE/* headers here: they must be included before any Windows header, which
 // Renderer.h already needs. Engine access is behind EngineSwapChain.h instead.
@@ -18,6 +20,7 @@
 #include "Settings.h"
 #include "PipelineState.h"
 #include "EngineSwapChain.h"
+#include "CameraVisibility.h"
 #include "REX/LOG.h"
 
 #include "DDSTextureLoader11.h"
@@ -41,6 +44,11 @@ namespace ovl
 		static_assert(MaterialChannelLayout(DXGI_FORMAT_R16G16_UNORM)==1);
 
 		using PresentFn = HRESULT(WINAPI*)(IDXGISwapChain*, UINT, UINT);
+
+		bool CameraAllows(const RenderOverlay& overlay) noexcept {
+			return CameraPolicyAllows(overlay.definition.when.firstPerson,
+				overlay.definition.when.thirdPerson,GetEngineCameraState());
+		}
 
 		// Bounded, allocation-light diagnostic line for the observe-only NV probe.
 		std::string DescribeNightVision(const NightVisionProbeSample& sample)
@@ -87,6 +95,28 @@ namespace ovl
 		// size to match HLSL constant buffer packing.
 		using QuadConstants=ShaderQuadConstants;
 		static_assert(sizeof(QuadConstants) % 16 == 0, "D3D constant buffer alignment");
+
+		float ConfigureLayerGeometry(const RenderOverlay& overlay,const RenderLayer& layer,
+			unsigned width,unsigned height,unsigned textureWidth,unsigned textureHeight,float intensity,
+			const MaterialProjection* projection,QuadConstants& q)
+		{
+			const bool grouped=!layer.definition.motionGroup.empty();
+			const auto& lm=grouped?overlay.groupMotion.at(layer.definition.motionGroup):overlay.motion;
+			const auto& motion=grouped?overlay.definition.motionGroups.at(layer.definition.motionGroup):overlay.definition.motion;
+			ComputeLayerRect(layer.definition.anchor,float(width),float(height),float(textureWidth),float(textureHeight),q.rect);
+			const float depth=layer.definition.oversized?std::clamp(layer.definition.depth,0.f,4.f):0.f;
+			q.rect[0]+=2.f*(lm.offset.Dx()+(overlay.locomotion.dx+overlay.locomotion.accelDx*motion.accelerationGain)*motion.locomotionGain)*depth*intensity;
+			q.rect[1]+=2.f*(lm.offset.Dy()+(overlay.locomotion.dy+overlay.locomotion.accelDy*motion.accelerationGain+overlay.locomotion.landDy*motion.landingGain)*motion.locomotionGain)*depth*intensity;
+			const float aspect=float(width)/float(height);
+			q.transform[0]=(lm.roll.value+overlay.locomotion.roll*motion.locomotionGain)*depth*intensity;
+			q.transform[1]=aspect;
+			const float rollLimit=(motion.rollGain>0.f?motion.maxRoll:0.f)+motion.locomotionGain;
+			const float padding=std::sin(rollLimit)*std::max(aspect,1.f/aspect);
+			ApplyLayerOverscan(layer.definition.anchor,layer.definition.oversized?(motion.maxOffset+motion.MovementBound()+padding)*depth:0.f,q.rect);
+			const float fov=projection?ApplyCameraFovProjection(*projection,overlay.definition.referenceHorizontalFov,aspect,q.rect):1.f;
+			q.uvScale[0]=q.uvScale[1]=1.f;
+			return fov;
+		}
 
 		PipelineInputs ReadPipelineInputs()
 		{
@@ -241,7 +271,9 @@ namespace ovl
 		// Device reacquisition must not retain resources from the old device.
 		ReloadTextures(false);
 		_gpuProfiler.ResetDevice();
-		_vs.Reset(); _ps.Reset(); _layout.Reset(); _sampler.Reset();
+		_vs.Reset(); _ps.Reset(); _artworkPS.Reset(); _layout.Reset(); _sampler.Reset();
+		_glowPS.Reset();_glowMaskPS.Reset();_glowCB.Reset();_glowMaskBlend.Reset();
+		_haloPS.Reset();_haloBlend.Reset();
 		_blendNormal.Reset(); _blendAdditive.Reset(); _blendFilter.Reset(); _quadCB.Reset(); _envCB.Reset(); _nvCB.Reset(); _whiteSRV.Reset();
 		_reflectionEnvironment.Reset();_reflectionEnvironmentBytes=0;
 		ResetSceneColor();_materialScene.Reset();
@@ -272,6 +304,7 @@ namespace ovl
 			dt = 0.25f;
 		}
 		PollDefinitionReloads();
+		TickDiagnosticProfiling();
 		_elapsedSeconds += dt;
 		++_frameCount;
 		_lastDelta = dt;
@@ -282,7 +315,16 @@ namespace ovl
 		TickBreath();
 		TickRain();
 		TickEnvironmentLighting();
+		RequestBloodTracking(std::any_of(_overlays.begin(),_overlays.end(),[](const auto& o) {
+			return std::any_of(o.layers.begin(),o.layers.end(),[](const auto& l){return l.definition.blood.enabled;});
+		}));
+		TickBloodProbe(); // sole mutable mark consumer, under Renderer::_mutex
+		const int camera=GetEngineCameraState();
 		for (auto& overlay : _overlays) {
+			overlay.bloodAppearance.Observe(BloodLevel(),static_cast<std::uint64_t>(now.time_since_epoch().count()));
+			const auto& policy=overlay.definition.when;
+			overlay.cameraVisibility.Update(CameraPolicyAllows(policy.firstPerson,policy.thirdPerson,camera),
+				policy.firstPerson && policy.thirdPerson,overlay.active?dt:0.f);
 			if (overlay.handle != 0) overlay.opacity.Update(dt);
 			overlay.interiorLighting.Update(dt);
 			const bool visible = overlay.handle == 0 ? _visible : overlay.visible;
@@ -642,7 +684,7 @@ namespace ovl
 		REX::INFO("layer.hlsl changed on disk; recompiling");
 		_pipelineReady = false;
 		_vs.Reset();
-		_ps.Reset();
+		_ps.Reset();_artworkPS.Reset();
 		return true;
 	}
 
@@ -683,6 +725,12 @@ namespace ovl
 			REX::ERROR("CreatePixelShader failed");
 			return false;
 		}
+
+		_artworkPS.Reset();
+		if(!prepared.artworkError.empty())REX::WARN("artwork specialization unavailable: {}; using PSMain",prepared.artworkError);
+		if(!prepared.artwork.empty() && FAILED(_device->CreatePixelShader(prepared.artwork.data(),prepared.artwork.size(),nullptr,&_artworkPS)))
+			REX::WARN("artwork specialization GPU creation failed; using PSMain");
+		REX::INFO("artwork specialization: ready={} bytes={} compile={:.3f}ms (fallback=PSMain)",bool(_artworkPS),prepared.artwork.size(),prepared.artworkMs);
 
 		// Linear sampling, clamped: an overlay must not tile at the edges.
 		D3D11_SAMPLER_DESC samp{};
@@ -765,6 +813,38 @@ namespace ovl
 			return false;
 		}
 
+		// Optional NV illumination has its own entries/buffer. Failure disables
+		// only this addition, never the existing NV/world/artwork pipeline.
+		_glowPS.Reset();_glowMaskPS.Reset();_glowCB.Reset();_glowMaskBlend.Reset();
+		if(!prepared.glowError.empty()) REX::WARN("NV glow disabled: {}",prepared.glowError);
+		if(!prepared.glow.empty() && !prepared.glowMask.empty()) {
+			nvDesc.ByteWidth=sizeof(ShaderNightVisionGlowConstants);
+			D3D11_BLEND_DESC mask{};
+			auto& rt=mask.RenderTarget[0];rt.BlendEnable=TRUE;
+			rt.SrcBlend=rt.SrcBlendAlpha=D3D11_BLEND_ZERO;
+			rt.DestBlend=rt.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+			rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+			if(FAILED(_device->CreatePixelShader(prepared.glow.data(),prepared.glow.size(),nullptr,&_glowPS)) ||
+				FAILED(_device->CreatePixelShader(prepared.glowMask.data(),prepared.glowMask.size(),nullptr,&_glowMaskPS)) ||
+				FAILED(_device->CreateBuffer(&nvDesc,nullptr,&_glowCB)) || FAILED(_device->CreateBlendState(&mask,&_glowMaskBlend))) {
+				_glowPS.Reset();_glowMaskPS.Reset();_glowCB.Reset();_glowMaskBlend.Reset();
+				REX::WARN("NV glow disabled: optional GPU object creation failed");
+			}
+		}
+
+		_haloPS.Reset();_haloBlend.Reset();
+		if(!prepared.haloError.empty())REX::WARN("NV halation disabled: {}",prepared.haloError);
+		if(!prepared.halo.empty() && _glowCB) {
+			D3D11_BLEND_DESC add{};auto& rt=add.RenderTarget[0];rt.BlendEnable=TRUE;
+			rt.SrcBlend=rt.DestBlend=rt.DestBlendAlpha=D3D11_BLEND_ONE;
+			rt.SrcBlendAlpha=D3D11_BLEND_ZERO;rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+			rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+			if(FAILED(_device->CreatePixelShader(prepared.halo.data(),prepared.halo.size(),nullptr,&_haloPS)) ||
+				FAILED(_device->CreateBlendState(&add,&_haloBlend))) {
+				_haloPS.Reset();_haloBlend.Reset();REX::WARN("NV halation disabled: optional GPU objects failed");
+			}
+		}
+
 		// 1x1 white texture: the NV scene pass needs a bound t0 that contributes
 		// nothing, so no other layer's texture can leak into it.
 		{
@@ -838,8 +918,10 @@ namespace ovl
 		_heightShadowShaderAvailable=source.find("#define NATIVE_OVERLAYS_HEIGHT_SHADOW_ABI 1")!=std::string::npos;
 		_glassShaderAvailable=source.find("#define NATIVE_OVERLAYS_GLASS_ABI 3")!=std::string::npos;
 		if(!_glassShaderAvailable) REX::WARN("glass compositor disabled: shader lacks GLASS_ABI 3 (safe legacy/fallback rendering)");
-		REX::INFO("pipeline objects created: setup={:.3f}ms backgroundSource={:.3f}ms backgroundVS={:.3f}ms backgroundPS={:.3f}ms",
-			(MonotonicSeconds()-gpuStart)*1000,prepared.sourceMs,prepared.vertexMs,prepared.pixelMs);
+		REX::INFO("pipeline objects created: setup={:.3f}ms backgroundSource={:.3f}ms backgroundVS={:.3f}ms backgroundPS={:.3f}ms backgroundGlow={:.3f}ms",
+			(MonotonicSeconds()-gpuStart)*1000,prepared.sourceMs,prepared.vertexMs,prepared.pixelMs,prepared.glowMs);
+		REX::INFO("shader cache: enabled={} hits={} misses={} rejected={} writeFailures={} workerIO={:.3f}ms haloCompile={:.3f}ms",
+			prepared.cacheEnabled,prepared.cacheHits,prepared.cacheMisses,prepared.cacheRejected,prepared.cacheWriteFailures,prepared.cacheMs,prepared.haloMs);
 		return true;
 	}
 
@@ -870,8 +952,21 @@ namespace ovl
 
 	bool Renderer::Drawable(const RenderLayer &layer)
 	{
+		// An engine-driven blood layer has nothing to draw while the game reports
+		// no blood, so it costs no draw call and cannot show stale artwork.
+		if (layer.definition.blood.enabled && BloodFactor(layer) <= 0.0f) return false;
 		return layer.texture && (NormalSource(layer.definition).empty() || layer.normalMap) &&
-			   (MaterialSource(layer.definition).empty() || layer.materialMap);
+			   (MaterialSource(layer.definition).empty() || layer.materialMap) &&
+			   (layer.definition.blood.flowMap.empty() || layer.flowMap) &&
+			   (layer.definition.blood.flowMask.empty() || layer.flowMask);
+	}
+
+	float Renderer::BloodFactor(const RenderLayer &layer)
+	{
+		const auto &blood = layer.definition.blood;
+		if (!blood.enabled) return 1.0f;
+		const float level = BloodLevel();
+		return level > blood.threshold ? level * blood.maxOpacity : 0.0f;
 	}
 
 	std::size_t Renderer::ResidentTextureBytes()
@@ -880,8 +975,8 @@ namespace ovl
 		for (const auto *list : {&_overlays, &_pendingDefault, &_pendingOwned})
 			for (const auto &o : *list)
 				for (const auto &l : o.layers)
-					for (auto *v : {l.texture.Get(), l.normalMap.Get(), l.materialMap.Get(),
-									l.stagedTexture.Get(), l.stagedNormal.Get(), l.stagedMaterial.Get()})
+					for (auto *v : {l.texture.Get(), l.normalMap.Get(), l.materialMap.Get(), l.flowMap.Get(), l.flowMask.Get(),
+									l.stagedTexture.Get(), l.stagedNormal.Get(), l.stagedMaterial.Get(), l.stagedFlow.Get(), l.stagedFlowMask.Get()})
 						if (v)
 							live.insert(v);
 		for (const auto &[key, c] : _textureCache)
@@ -895,17 +990,24 @@ namespace ovl
 						  bytes += entry.second;
 						  return false;
 					  });
+		for(const auto* list:{&_overlays,&_pendingDefault,&_pendingOwned})
+			for(const auto& overlay:*list) bytes+=overlay.glowField.bytes+overlay.haloField.bytes;
 		const auto resident=bytes+_sceneBytes+_materialScene.bytes+_reflectionEnvironmentBytes;
 		_residentPeakBytes=std::max(_residentPeakBytes,resident);
 		return resident;
 	}
+
+	std::size_t Renderer::ResidentBudgetBytes() const noexcept {return std::size_t(GetRuntimeSettings().residentBudgetMiB)*1024*1024;}
 
 	void Renderer::TrimTextureCache(std::size_t incoming)
 	{
 		// Reflection is optional; never let it starve the existing DDS or
 		// glass/NV copy. Callers are loading resources or have unbound t3
 		// before optical allocation; do not modify borrowed engine state here.
-		if(_materialScene.bytes && MaterialSceneMustYield(ResidentTextureBytes(),incoming,kResidentBytes)) {
+		if(ResidentTextureBytes()+incoming>ResidentBudgetBytes())
+			for(auto* list:{&_overlays,&_pendingDefault,&_pendingOwned})
+				for(auto& overlay:*list){overlay.glowField.Reset();overlay.haloField.Reset();}
+		if(_materialScene.bytes && MaterialSceneMustYield(ResidentTextureBytes(),incoming,ResidentBudgetBytes())) {
 			_materialScene.Reset();_materialScene.status="priority-budget";
 		}
 		auto cacheBytes = [&]
@@ -916,7 +1018,7 @@ namespace ovl
 			return n;
 		};
 		while (!_textureCache.empty() && (_textureCache.size() > 32 || cacheBytes() > kCacheBytes ||
-										  ResidentTextureBytes() + incoming > kResidentBytes))
+										  ResidentTextureBytes() + incoming > ResidentBudgetBytes()))
 		{
 			auto it =
 				std::min_element(_textureCache.begin(), _textureCache.end(), [](const auto &a, const auto &b)
@@ -944,6 +1046,10 @@ namespace ovl
 							wanted.insert(TextureKey(normal));
 						if (!l.stagedMaterial && !material.empty())
 							wanted.insert(TextureKey(material));
+						if (!l.stagedFlowMask && !l.definition.blood.flowMask.empty())
+							wanted.insert(TextureKey(l.definition.blood.flowMask));
+						if (!l.stagedFlow && !l.definition.blood.flowMap.empty())
+							wanted.insert(TextureKey(l.definition.blood.flowMap));
 					}
 			}
 		for (auto it = _textureRequests.begin(); it != _textureRequests.end();)
@@ -1067,7 +1173,7 @@ namespace ovl
 								return false;
 							}
 							TrimTextureCache(static_cast<std::size_t>(prepared->info.gpuBytes));
-							if (ResidentTextureBytes() + prepared->info.gpuBytes > kResidentBytes)
+							if (ResidentTextureBytes() + prepared->info.gpuBytes > ResidentBudgetBytes())
 							{
 								fail("resident texture limit (256 MiB): " + file);
 								retire();
@@ -1126,6 +1232,11 @@ namespace ovl
 					if (!normal.empty() && !load(normal, layer.stagedNormal, true))
 						continue;
 					if (!material.empty() && !load(material, layer.stagedMaterial, true, layer.definition.directionalVisibility.enabled, layer.definition.directionalVisibility.heightShadow))
+						continue;
+					// Blood flow data is linear, never colour: no sRGB decode.
+					if (!layer.definition.blood.flowMask.empty() && !load(layer.definition.blood.flowMask, layer.stagedFlowMask, true))
+						continue;
+					if (!layer.definition.blood.flowMap.empty() && !load(layer.definition.blood.flowMap, layer.stagedFlow, true))
 						continue;
 					layer.loaded = true;
 					any = true;
@@ -1258,7 +1369,7 @@ namespace ovl
 		if(!_sceneTexture || _sceneWidth!=desc.Width || _sceneHeight!=desc.Height || _sceneFormat!=desc.Format || _sceneViewFormat!=view.Format) {
 			ID3D11ShaderResourceView* none=nullptr;_context->PSSetShaderResources(3,1,&none);
 			ResetSceneColor();TrimTextureCache(static_cast<std::size_t>(bytes));
-			if(ResidentTextureBytes()+bytes>kResidentBytes)return fail("resident texture limit");
+			if(ResidentTextureBytes()+bytes>ResidentBudgetBytes())return fail("resident texture limit");
 			UINT support=0;
 			if(FAILED(_device->CheckFormatSupport(view.Format,&support)) || !(support&D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) ||
 				(desc.SampleDesc.Count>1 && !(support&D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE)))return fail("target cannot be sampled/resolved");
@@ -1360,7 +1471,198 @@ namespace ovl
 		_context->Unmap(staging.Get(),0);
 	}
 
-	bool Renderer::DrawNightVisionPass(ID3D11RenderTargetView* target)
+	void Renderer::PrepareNightVisionGlow(unsigned width,unsigned height,
+		const MaterialProjection* projection,const MaterialDiagnosticControl& diagnostic,std::uint64_t diagnosticRevision)
+	{
+		const auto sampling=[&](const auto& overlay) {
+			return diagnostic.sampleNVGlow && diagnostic.Matches(overlay.owner) &&
+				(diagnostic.mode==15 || diagnostic.mode==16) && diagnostic.GlowModeFor(overlay.owner)!=NVGlowMode::Off;
+		};
+		for(auto& overlay:_overlays) {
+			auto& field=overlay.glowField;
+			if(!sampling(overlay))field.ReleaseSample();
+			else {
+				NightVisionGlowField::Sample sample;
+				const auto result=field.PollSample(_context.Get(),MonotonicSeconds(),sample);
+				if(result==NightVisionGlowField::SamplePoll::Ready && sample.revision==diagnosticRevision) {
+					const auto& l=sample.regions[0];const auto& r=sample.regions[1];
+					REX::INFO("NV glow numeric field: owner='{}' revision={} leftRGBA=({:.9g},{:.9g},{:.9g},{:.9g}) rightRGBA=({:.9g},{:.9g},{:.9g},{:.9g}) (linear, post-mask mip6; one-shot DO_NOT_WAIT)",
+						overlay.owner,sample.revision,l[0],l[1],l[2],l[3],r[0],r[1],r[2],r[3]);
+				} else if(result==NightVisionGlowField::SamplePoll::Failed)
+					REX::WARN("NV glow numeric field unavailable: owner='{}' reason={}",overlay.owner,field.sampleStatus);
+			}
+			field.Invalidate();overlay.haloField.Invalidate();
+			if(overlay.layers.empty() || !diagnostic.HalationFor(overlay.owner) || overlay.layers.front().definition.nightVisionHalation.strength<=0.f)
+				overlay.haloField.Reset();
+		}
+		if(!_nvSubmitted || !_sceneValid || !_sceneView || !_glowPS || !_glowMaskPS || !_glowCB ||
+			NVReplacementMode()!=0 || _nvState.strength<=0.f) return;
+		if(!std::any_of(_overlays.begin(),_overlays.end(),[&](const auto& overlay) {
+			return diagnostic.GlowModeFor(overlay.owner)!=NVGlowMode::Off &&
+				std::any_of(overlay.layers.begin(),overlay.layers.end(),[&](const auto& layer) {
+					return layer.definition.nightVisionGlow.strength>0.f ||
+						(diagnostic.HalationFor(overlay.owner) && layer.definition.nightVisionHalation.strength>0.f);
+				});
+		}))return;
+		// Offscreen extraction must be invisible to its caller, including early
+		// failures. This restores bindings/state, not the contents of our private
+		// quad CB; every artwork draw uploads its own quad before drawing.
+		PipelineState saved(_context.Get());
+		ID3D11ShaderResourceView* none=nullptr;
+		_context->PSSetShaderResources(5,1,&none);
+		const auto submit=[&](const QuadConstants& q) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if(FAILED(_context->Map(_quadCB.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+			std::memcpy(mapped.pData,&q,sizeof(q));_context->Unmap(_quadCB.Get(),0);
+			_context->VSSetConstantBuffers(0,1,_quadCB.GetAddressOf());
+			_context->PSSetConstantBuffers(0,1,_quadCB.GetAddressOf());
+			{GpuProfiler::DrawScope timing(_gpuProfiler,_context.Get(),GpuProfiler::DrawKind::Auxiliary);_context->Draw(4,0);}return true;
+		};
+		const auto geometry=[&](const RenderOverlay& overlay,const RenderLayer& layer,float alpha,QuadConstants& q) {
+			Microsoft::WRL::ComPtr<ID3D11Resource> resource;layer.texture->GetResource(&resource);
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+			if(FAILED(resource.As(&texture)))return false;
+			D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);
+			ConfigureLayerGeometry(overlay,layer,width,height,desc.Width,desc.Height,_motionIntensity,projection,q);
+			q.tint[3]=layer.definition.opacity*alpha*layer.definition.opacityTimeline.Sample(layer.timelineTime)*BloodFactor(layer);
+			q.params[0]=_sceneLinear?1.f:0.f;
+			return true;
+		};
+		for(auto& overlay:_overlays) {
+			if(!CameraAllows(overlay) || diagnostic.GlowModeFor(overlay.owner)==NVGlowMode::Off)continue;
+			const float alpha=overlay.handle==0?_opacity:overlay.opacity.value;
+			if(!(overlay.handle==0?_visible:overlay.visible) || alpha<=0.f || !overlay.active || overlay.layers.empty())continue;
+			if(!std::any_of(overlay.layers.begin(),overlay.layers.end(),[&](const auto& layer){
+				return layer.definition.nightVisionGlow.strength>0.f ||
+					(diagnostic.HalationFor(overlay.owner) && layer.definition.nightVisionHalation.strength>0.f);
+			}))continue;
+			const auto& glass=overlay.layers.front();
+			if(!glass.definition.glass.enabled || !Drawable(glass) || !_glassShaderAvailable)continue;
+			auto& field=overlay.glowField;
+			const auto used=ResidentTextureBytes()-field.bytes;
+			const auto oldStatus=std::string_view(field.status);
+			const bool allocated=bool(field.texture);
+			if(!field.Ensure(_device.Get(),used<ResidentBudgetBytes()?ResidentBudgetBytes()-used:0,MonotonicSeconds())) {
+				if(oldStatus!=field.status)REX::WARN("NV glow field unavailable: owner='{}' reason={}",overlay.owner,field.status);
+				continue;
+			}
+			if(!allocated)REX::INFO("NV glow field: owner='{}' GPU=128x64 RGBA16F bytes={} (pre-artwork, regional emission)",overlay.owner,field.bytes);
+			QuadConstants q{};
+			if(!geometry(overlay,glass,alpha,q) || q.tint[3]<=0.f)continue;
+			overlay.glowSourceQuad=q;
+			ShaderNightVisionGlowConstants glow{};
+			glow.frame[0]=1.f/NightVisionGlowField::width;glow.frame[1]=1.f/NightVisionGlowField::height;
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if(FAILED(_context->Map(_glowCB.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))continue;
+			std::memcpy(mapped.pData,&glow,sizeof(glow));_context->Unmap(_glowCB.Get(),0);
+			_context->PSSetConstantBuffers(3,1,_glowCB.GetAddressOf());
+			_context->PSSetConstantBuffers(2,1,_nvCB.GetAddressOf());
+			_context->PSSetShaderResources(3,1,_sceneView.GetAddressOf());
+			_context->PSSetShaderResources(0,1,glass.texture.GetAddressOf());
+			D3D11_VIEWPORT viewport{0,0,float(NightVisionGlowField::width),float(NightVisionGlowField::height),0,1};
+			_context->RSSetViewports(1,&viewport);
+			_context->OMSetRenderTargets(1,field.target.GetAddressOf(),nullptr);
+			const float clear[4]{};_context->ClearRenderTargetView(field.target.Get(),clear);
+			_context->OMSetBlendState(nullptr,nullptr,~0u);
+			_context->PSSetShader(_glowPS.Get(),nullptr,0);
+			bool complete=submit(q);
+			_context->OMSetBlendState(_glowMaskBlend.Get(),nullptr,~0u);
+			_context->PSSetShader(_glowMaskPS.Get(),nullptr,0);
+			// Remove covered world pixels before reducing. No helmet light can
+			// feed back into its own source, or originate behind opaque artwork.
+			for(const auto& layer:overlay.layers) {
+				if(!complete)break;
+				if(!OccludesNightVisionSource(layer.definition) || !layer.normalMap || !Drawable(layer))continue;
+				QuadConstants mask{};
+				if(!geometry(overlay,layer,alpha,mask)){complete=false;break;}
+				_context->PSSetShaderResources(0,1,layer.texture.GetAddressOf());
+				complete=submit(mask);
+			}
+			_context->OMSetRenderTargets(0,nullptr,nullptr);
+			if(complete) {
+				_context->GenerateMips(field.view.Get());field.valid=true;field.status="ready";
+				if(sampling(overlay) && _nvState.suppressed && field.SampleRevision()!=diagnosticRevision) {
+					const auto resident=ResidentTextureBytes();
+					const bool queued=field.QueueSample(_device.Get(),_context.Get(),resident<ResidentBudgetBytes()?ResidentBudgetBytes()-resident:0,diagnosticRevision,MonotonicSeconds());
+					REX::INFO("NV glow numeric field request: owner='{}' revision={} queued={} status={}",overlay.owner,diagnosticRevision,queued,field.sampleStatus);
+				}
+			} else field.status="map-failed";
+			// Optical source is independent of compressed regional irradiance.
+			const auto& optics=glass.definition.nightVisionHalation;
+			if(!complete || !_targetIsLinear || !_haloPS || optics.strength<=0.f ||
+				!diagnostic.HalationFor(overlay.owner) || diagnostic.Matches(overlay.owner) ||
+				diagnostic.GlowModeFor(overlay.owner)!=NVGlowMode::On)continue;
+			auto& bright=overlay.haloField;
+			const auto opticalUsed=ResidentTextureBytes()-bright.bytes;
+			if(!bright.Ensure(_device.Get(),opticalUsed<ResidentBudgetBytes()?ResidentBudgetBytes()-opticalUsed:0,MonotonicSeconds()))continue;
+			glow={};glow.control[0]=2.f;glow.control[2]=optics.threshold;glow.control[3]=optics.knee;
+			glow.frame[0]=1.f/NightVisionHaloField::width;glow.frame[1]=1.f/NightVisionHaloField::height;
+			if(FAILED(_context->Map(_glowCB.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){bright.status="map-failed";continue;}
+			std::memcpy(mapped.pData,&glow,sizeof(glow));_context->Unmap(_glowCB.Get(),0);
+			_context->PSSetConstantBuffers(3,1,_glowCB.GetAddressOf());
+			_context->PSSetShaderResources(0,1,glass.texture.GetAddressOf());
+			_context->OMSetRenderTargets(1,bright.target.GetAddressOf(),nullptr);_context->ClearRenderTargetView(bright.target.Get(),clear);
+			viewport.Width=float(NightVisionHaloField::width);viewport.Height=float(NightVisionHaloField::height);
+			_context->RSSetViewports(1,&viewport);_context->OMSetBlendState(nullptr,nullptr,~0u);
+			_context->PSSetShader(_glowPS.Get(),nullptr,0);complete=submit(q);
+			_context->OMSetBlendState(_glowMaskBlend.Get(),nullptr,~0u);_context->PSSetShader(_glowMaskPS.Get(),nullptr,0);
+			for(const auto& layer:overlay.layers) {
+				if(!complete)break;
+				if(!OccludesNightVisionSource(layer.definition) || !layer.normalMap || !Drawable(layer))continue;
+				QuadConstants mask{};if(!geometry(overlay,layer,alpha,mask)){complete=false;break;}
+				_context->PSSetShaderResources(0,1,layer.texture.GetAddressOf());complete=submit(mask);
+			}
+			_context->OMSetRenderTargets(0,nullptr,nullptr);bright.valid=complete;bright.status=complete?"ready":"map-failed";
+		}
+	}
+
+	void Renderer::DrawNightVisionHalation(RenderOverlay& overlay,ID3D11RenderTargetView* target,
+		unsigned width,unsigned height,const MaterialDiagnosticControl& diagnostic,std::uint64_t revision)
+	{
+		const auto audit=[&](const char* outcome) {
+			const double now=MonotonicSeconds();
+			if(now>=overlay.haloAuditNext && (overlay.haloAuditRevision!=revision || std::string_view(overlay.haloAuditOutcome)!=outcome)) {
+				overlay.haloAuditRevision=revision;overlay.haloAuditOutcome=outcome;overlay.haloAuditNext=now+1;
+				REX::INFO("NV optical halo: owner='{}' outcome={} source={} valid={} diagnosticGain={} size=512x256 (bright-pass before reduction, no irradiance compression)",
+					overlay.owner,outcome,overlay.haloField.status,overlay.haloField.valid,diagnostic.HalationGainFor(overlay.owner));
+			}
+		};
+		if(overlay.layers.empty() || overlay.layers.front().definition.nightVisionHalation.strength<=0.f)return;
+		if(!_nvSubmitted || _nvState.strength<=0.f){audit("NV-inactive");return;}
+		if(!diagnostic.HalationFor(overlay.owner) || diagnostic.Matches(overlay.owner) || diagnostic.GlowModeFor(overlay.owner)!=NVGlowMode::On || NVReplacementMode()!=0){audit("diagnostic-disabled");return;}
+		if(!_targetIsLinear || !_haloPS || !_haloBlend || !_glowCB){audit("unsupported-pipeline");return;}
+		if(!overlay.haloField.valid){audit("source-unavailable");return;}
+		const auto& config=overlay.layers.front().definition.nightVisionHalation;
+		PipelineState saved(_context.Get());
+		QuadConstants q{};q.rect[0]=q.rect[1]=-1;q.rect[2]=q.rect[3]=2;
+		q.uvScale[0]=q.uvScale[1]=1;q.transform[1]=float(width)/float(height);
+		q.tint[0]=q.tint[1]=q.tint[2]=q.tint[3]=1;
+		ShaderNightVisionGlowConstants halo{};
+		halo.control[0]=config.strength*diagnostic.HalationGainFor(overlay.owner);halo.control[1]=config.radius;
+		halo.control[2]=config.threshold;halo.control[3]=config.knee;
+		halo.frame[2]=q.transform[1];halo.frame[3]=_nvState.strength*overlay.cameraVisibility.Alpha();
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if(FAILED(_context->Map(_quadCB.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return;
+		std::memcpy(mapped.pData,&q,sizeof(q));_context->Unmap(_quadCB.Get(),0);
+		if(FAILED(_context->Map(_glowCB.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return;
+		std::memcpy(mapped.pData,&halo,sizeof(halo));_context->Unmap(_glowCB.Get(),0);
+		_context->VSSetShader(_vs.Get(),nullptr,0);
+		_context->VSSetConstantBuffers(0,1,_quadCB.GetAddressOf());
+		_context->PSSetConstantBuffers(0,1,_quadCB.GetAddressOf());
+		_context->PSSetConstantBuffers(3,1,_glowCB.GetAddressOf());
+		_context->PSSetShaderResources(5,1,overlay.haloField.view.GetAddressOf());
+		_context->PSSetSamplers(0,1,_sampler.GetAddressOf());
+		_context->PSSetShader(_haloPS.Get(),nullptr,0);
+		D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};
+		_context->RSSetViewports(1,&viewport);
+		_context->OMSetRenderTargets(1,&target,nullptr);
+		_context->OMSetBlendState(_haloBlend.Get(),nullptr,~0u);
+		// Draw beyond the aperture: only blurred pre-artwork bright energy can
+		// reach the inner rim. Source pixels never contain helmet or HUD.
+		{GpuProfiler::DrawScope timing(_gpuProfiler,_context.Get(),GpuProfiler::DrawKind::Halo);_context->Draw(4,0);}audit("submitted");
+	}
+
+	bool Renderer::DrawNightVisionPass(ID3D11RenderTargetView* target,bool referenceTone)
 	{
 		if(_nvConstants.control[0] <= 0.5f || !_nvCB || !_whiteSRV) return false;
 		if(!_sceneValid) {
@@ -1387,6 +1689,7 @@ namespace ovl
 		_context->Unmap(_quadCB.Get(),0);
 		ShaderNightVisionConstants constants=_nvConstants;
 		constants.control[1]=1.f; // explicit world-pass mode, never a FormID
+		constants.grading[3]=referenceTone?1.f:0.f; // world copy only; emission source stays legacy
 		// Bootstrap without double grading: the first sample was forwarded by
 		// the engine. Copy it unchanged, authorize only subsequent evaluations.
 		if(!_nvState.suppressed) constants.control[3]=1.f;
@@ -1416,9 +1719,15 @@ namespace ovl
 					static_cast<int>(_sceneViewFormat),_sceneValid);
 			}
 		}
-		_context->Draw(4,0);
+		{GpuProfiler::DrawScope timing(_gpuProfiler,_context.Get(),GpuProfiler::DrawKind::Auxiliary);_context->Draw(4,0);}
 		ID3D11Buffer* noNv=nullptr;
 		_context->PSSetConstantBuffers(2,1,&noNv); // artwork is never graded
+		const int toneState=(referenceTone?1:0)+4*static_cast<int>(constants.control[3]);
+		if(_nvToneLogged!=toneState) {
+			_nvToneLogged=toneState;
+			REX::INFO("NV world tone: profile={} passMode={:.0f} applied={} (illumination source and adaptation timing unchanged)",
+				referenceTone?"reference":"legacy",constants.control[3],referenceTone && constants.control[3]<.5f);
+		}
 		if(_nvPassLogged++<2) REX::INFO("night vision replacement: scene pass submitted (source {} age {:.0f} ms)",static_cast<std::uint32_t>(_nvState.sourceLocal),_nvState.age*1000.0);
 		return true;
 	}
@@ -1500,13 +1809,16 @@ namespace ovl
 		const auto materialDiagnostics=_materialDiagnostics.Snapshot();
 		const auto& diagnostic=materialDiagnostics.control;
 		const bool diagnosticLogging=diagnostic.enabled && diagnostic.logLights;
-		if(materialDiagnostics.revision!=_materialDiagnosticRevision) {
+		const bool glowDiagnosticChanged=materialDiagnostics.revision!=_materialDiagnosticRevision;
+		if(glowDiagnosticChanged) {
 			_materialDiagnosticRevision=materialDiagnostics.revision;
 			_engineLightingLog=0;
 			REX::INFO("material diagnostics: status={} enabled={} owner='{}' mode={} source={} stops={:.1f} flatNormals={} neutralAlbedo={} unoccluded={} neutralActorGain={} logLights={} directionalVisibilityOff={} sceneReflectionOff={} directSpecularOff={}",
 				MaterialDiagnosticStatusName(materialDiagnostics.status),diagnostic.enabled,diagnostic.owner.data(),
 				kMaterialDiagnosticModes[diagnostic.mode],kMaterialDiagnosticSources[diagnostic.source],diagnostic.exposureStops,
 				diagnostic.flatNormals,diagnostic.neutralAlbedo,diagnostic.unoccluded,diagnostic.neutralActorGain,diagnostic.logLights,diagnostic.directionalVisibilityOff,diagnostic.sceneReflectionOff,diagnostic.directSpecularOff);
+			REX::INFO("NV glow isolation: owner='{}' mode={} (world NV grading unchanged)",
+				diagnostic.owner.data(),NVGlowModeName(diagnostic.nvGlow));
 		}
 #if defined(NATIVE_OVERLAYS_MATERIAL_ONLY)
 		_engineLighting=false;
@@ -1619,15 +1931,18 @@ namespace ovl
 			_environmentLighting.Fresh(envNow,environmentCaptureFrame) && _environmentLighting.projection.valid) {
 			bool wanted=false;
 			for(const auto& o:_overlays) {
-				if(!(o.handle==0 ? _visible : o.visible) || !o.active ||
+				if(!CameraAllows(o) || !(o.handle==0 ? _visible : o.visible) || !o.active ||
 					(o.handle==0 ? _opacity : o.opacity.value)<=0 || !o.environmentLighting.enabled ||
 					o.lightOverride[0] || !MaterialSceneRequested(diagnostic,o.owner))continue;
 				for(const auto& l:o.layers)wanted|=Drawable(l) && l.normalMap && l.definition.lighting && !l.definition.glass.enabled;
 			}
 			if(wanted) {
-				MetricScope copyTiming(_gpuProfiler.Enabled()?&_cpuCopy:nullptr);
 				const auto used=ResidentTextureBytes()-_materialScene.bytes;
-				_materialScene.Capture(_device.Get(),_context.Get(),target,used<kResidentBytes?kResidentBytes-used:0);
+				MetricScope materialCopyTiming(&_cpuCopy,_gpuProfiler.Enabled());
+				_gpuProfiler.BeginCopy(_context.Get());
+				const bool copied=_materialScene.Capture(_device.Get(),_context.Get(),target,used<ResidentBudgetBytes()?ResidentBudgetBytes()-used:0);
+				_gpuProfiler.EndCopy(_context.Get());
+				if(copied)++_materialCopyCount;else ++_materialCopyFailures;
 				_context->OMSetRenderTargets(1,&target,nullptr);
 			}
 		}
@@ -1636,11 +1951,25 @@ namespace ovl
 		// drawn earlier it silently used the engine's pipeline and produced black.
 		// It also has to precede the artwork, and its scene copy must not depend
 		// on rain: capture once per pass whenever replacement is pending.
-		if(_nvConstants.control[0] > 0.5f && CurrentDrawPoint()==DrawPoint::AfterUI) {
+		const bool nvConsumer=std::any_of(_overlays.begin(),_overlays.end(),[&](const auto& o) {
+			return CameraAllows(o) && o.active && (o.handle==0?_visible:o.visible) &&
+				(o.handle==0?_opacity:o.opacity.value)>0 && std::any_of(o.layers.begin(),o.layers.end(),[&](const auto& l){return Drawable(l)&&l.definition.glass.enabled;});
+		});
+		if(nvConsumer && _nvConstants.control[0] > 0.5f && CurrentDrawPoint()==DrawPoint::AfterUI) {
 			_sceneValid=false;
 			CaptureSceneColor(target);
-			_nvSubmitted = DrawNightVisionPass(target);
+			const bool referenceTone=std::any_of(_overlays.begin(),_overlays.end(),[&](const auto& o) {
+				return CameraAllows(o) && diagnostic.ReferenceToneFor(o.owner,o.definition.referenceNightVisionTone) && o.active && (o.handle==0?_visible:o.visible) &&
+					(o.handle==0?_opacity:o.opacity.value)>0 && std::any_of(o.layers.begin(),o.layers.end(),[&](const auto& l){return Drawable(l)&&l.definition.glass.enabled;});
+			});
+			_nvSubmitted = DrawNightVisionPass(target,referenceTone);
 		}
+		PrepareNightVisionGlow(width,height,
+			_engineLighting && _environmentLighting.Fresh(envNow,environmentCaptureFrame)?&_environmentLighting.projection:nullptr,diagnostic,materialDiagnostics.revision);
+		if(glowDiagnosticChanged)REX::INFO("NV glow comparison: submitted={} bootstrap={} strength={:.4f} tint=({:.4f},{:.4f},{:.4f},{:.4f}) grading=({:.4f},{:.4f},{:.4f})",
+			_nvSubmitted,!_nvState.suppressed,_nvState.strength,
+			_nvConstants.tint[0],_nvConstants.tint[1],_nvConstants.tint[2],_nvConstants.tint[3],
+			_nvConstants.grading[0],_nvConstants.grading[1],_nvConstants.grading[2]);
 
 		// Heartbeat so 'is it still drawing' and 'is time advancing' are both
 		// answerable from the log rather than inferred from a screenshot.
@@ -1649,16 +1978,31 @@ namespace ovl
 				_elapsedSeconds, _frameCount, _targetIsLinear ? 1 : 0);
 		}
 
+		const bool reportLayout=_gpuProfiler.Enabled()&&_profileLayoutEpoch!=_gpuProfiler.epoch;
+		if(reportLayout)_profileLayoutEpoch=_gpuProfiler.epoch;
 		for (auto& overlay : _overlays) {
-			const float alpha = overlay.handle == 0 ? _opacity : overlay.opacity.value;
+			unsigned materialOrdinal=0;
+			unsigned artworkOrdinal=0;
+			const float alpha = (overlay.handle == 0 ? _opacity : overlay.opacity.value)*overlay.cameraVisibility.Alpha();
 			const bool visible = overlay.handle == 0 ? _visible : overlay.visible;
-			if (!visible || alpha <= 0.0f || !overlay.active) {++_visibilityProbe.hidden;continue;}
+			if (!CameraAllows(overlay) || !visible || alpha <= 0.0f || !overlay.active) {++_visibilityProbe.hidden;continue;}
 			const float* shaderParams = overlay.handle == 0 ? _shaderParams : overlay.params;
 			for (const auto& layer : overlay.layers) {
+				const bool ordinary=!layer.definition.glass.enabled&&layer.definition.normalMap.empty();
+				const auto artworkSlot=artworkOrdinal;if(ordinary)++artworkOrdinal;
+					// Lit draws are charged to their own profiling slot for one launch
+					// so per-layer cost needs no restart-based bisect.
+					const unsigned materialSlot=materialOrdinal;if(!ordinary)++materialOrdinal;
+				if(reportLayout&&ordinary)REX::INFO("perf layer: owner='{}' artworkSlot={} texture='{}' specialized={}",overlay.owner,artworkSlot,layer.definition.texture,bool(_artworkPS));
 				if (!Drawable(layer)) {
 					++_visibilityProbe.unready;continue;
 				}
 
+				const auto marks=BloodMarks();
+				const bool stamped=layer.definition.blood.impactStamps;
+				for(unsigned markIndex=0;markIndex<(stamped?2u:1u);++markIndex) {
+				const auto* impact=stamped?&marks[markIndex]:nullptr;
+				if(impact && impact->Level()<=layer.definition.blood.threshold)continue;
 				Microsoft::WRL::ComPtr<ID3D11Resource> resource;
 				layer.texture->GetResource(resource.GetAddressOf());
 				Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
@@ -1683,38 +2027,15 @@ namespace ovl
 					if(overlay.rain.wetness*layer.definition.glass.rainStrength>.001f)CaptureSceneColor(target);
 					_context->OMSetRenderTargets(1,&target,nullptr);
 				}
-				const bool grouped = !layer.definition.motionGroup.empty();
-				const auto& layerMotion = grouped ? overlay.groupMotion.at(layer.definition.motionGroup) : overlay.motion;
-				const auto& motion = grouped ? overlay.definition.motionGroups.at(layer.definition.motionGroup) : overlay.definition.motion;
 				QuadConstants constants{};
-				ComputeLayerRect(layer.definition.anchor, static_cast<float>(width), static_cast<float>(height),
-					static_cast<float>(texDesc.Width), static_cast<float>(texDesc.Height), constants.rect);
-				// Bound depth scaling as well as input velocity. Non-padded layers
-				// stay fixed so moving a fullscreen image cannot expose its edge.
-				const float depth = layer.definition.oversized ? std::clamp(layer.definition.depth, 0.0f, 4.0f) : 0.0f;
-				constants.rect[0] += 2.0f * (layerMotion.offset.Dx() + (overlay.locomotion.dx + overlay.locomotion.accelDx * motion.accelerationGain) * motion.locomotionGain) * depth * _motionIntensity;
-				constants.rect[1] += 2.0f * (layerMotion.offset.Dy() + (overlay.locomotion.dy + overlay.locomotion.accelDy * motion.accelerationGain + overlay.locomotion.landDy * motion.landingGain) * motion.locomotionGain) * depth * _motionIntensity;
-
-				const float aspect = static_cast<float>(width) / static_cast<float>(height);
-				constants.transform[0] = (layerMotion.roll.value + overlay.locomotion.roll * motion.locomotionGain) * depth * _motionIntensity;
-				constants.transform[1] = aspect;
-				const float rollLimit = (motion.rollGain > 0.0f ? motion.maxRoll : 0.0f) + motion.locomotionGain;
-				const float rollPadding = std::sin(rollLimit) * std::max(aspect, 1.0f / aspect);
-				const float over = layer.definition.oversized ?
-					(motion.maxOffset + motion.MovementBound() + rollPadding) * depth : 0.0f;
-				ApplyLayerOverscan(layer.definition.anchor, over, constants.rect);
-				float fovScale=1.f;
-				if(_engineLighting && _environmentLighting.Fresh(envNow,environmentCaptureFrame))
-					fovScale=ApplyCameraFovProjection(_environmentLighting.projection,
-						overlay.definition.referenceHorizontalFov,aspect,constants.rect);
-				constants.uvScale[0] = 1.0f;
-				constants.uvScale[1] = 1.0f;
-				constants.uvOffset[0] = 0.0f;
-				constants.uvOffset[1] = 0.0f;
+				const float aspect=float(width)/float(height);
+				const float fovScale=ConfigureLayerGeometry(overlay,layer,width,height,texDesc.Width,texDesc.Height,_motionIntensity,
+					_engineLighting && _environmentLighting.Fresh(envNow,environmentCaptureFrame)?&_environmentLighting.projection:nullptr,constants);
 
 				for (int channel = 0; channel < 3; ++channel)
 					constants.tint[channel] = layer.definition.lighting ? _ambient[channel].value * overlay.environmentLighting.gain : 1.0f;
-				constants.tint[3] = layer.definition.opacity * alpha * layer.definition.opacityTimeline.Sample(layer.timelineTime);
+				constants.tint[3] = layer.definition.opacity * alpha * layer.definition.opacityTimeline.Sample(layer.timelineTime) *
+					(impact?impact->Level()*layer.definition.blood.maxOpacity*.5f:BloodFactor(layer));
 			constants.params[0] = _targetIsLinear ? 1.0f : 0.0f;
 			constants.params[1] = _elapsedSeconds;
 				constants.params[2] = layer.definition.scriptTint ? 1.0f : 0.0f;
@@ -1844,6 +2165,11 @@ namespace ovl
 				// Normal-lit wet/glass/scene components have a separate internal
 				// contract; ordinary glass retains the exact rain ABI above.
 				ConfigureMaterialLighting(constants,manualGain,overlay.ambientOverride);
+				if(!isGlass) {
+					ConfigureBloodFlow(layer.definition,impact?impact->Level()*layer.definition.blood.maxOpacity:BloodFactor(layer),bool(layer.flowMap),constants,bool(layer.flowMask));
+					if(layer.definition.blood.enabled && layer.definition.blood.varyPlacement)overlay.bloodAppearance.Apply(constants);
+					if(impact)impact->Apply(constants);
+				}
 				// Integer part remains the legacy script-ambient override flag.
 				if(!isGlass && layer.normalMap && layer.definition.lighting)
 					constants.interiorAmbient[3]+=layer.definition.minimumAmbient;
@@ -1880,10 +2206,40 @@ namespace ovl
 				// helmet, frame, grime and condensation retain their own shading.
 				ID3D11Buffer* noNv=nullptr;
 				_context->PSSetConstantBuffers(2,1,&noNv);
-				if(_engineLighting) {
-					// A disabled/failed environment is submitted as an explicit
-					// zero block: never leave a previous layer's lights bound.
-					if(!environmentApplied) envConstants={};
+				ID3D11Buffer* glowBuffer=nullptr;
+				ID3D11ShaderResourceView* emission=nullptr;
+				const auto glowMode=diagnostic.GlowModeFor(overlay.owner);
+				const bool sourceView=diagnosticLayer && diagnostic.mode==15;
+				if((glowMode==NVGlowMode::On || (glowMode==NVGlowMode::SourceOnly && sourceView)) && _nvSubmitted &&
+					overlay.glowField.valid && _glowCB && layer.definition.nightVisionGlow.strength>0.f) {
+					const auto& config=layer.definition.nightVisionGlow;
+					ShaderNightVisionGlowConstants glow{};
+					glow.control[0]=1.f;glow.control[1]=glowMode==NVGlowMode::On ? config.strength : 0.f;
+					glow.control[2]=config.radius;glow.control[3]=config.specular;
+					for(unsigned j=0;j<2;++j) {
+						const auto uv=GlowSourceScreenUV(overlay.glowSourceQuad,config.sourceCenters[j]);
+						glow.emitters[j][0]=uv[0];glow.emitters[j][1]=uv[1];glow.emitters[j][2]=.12f;
+					}
+					glow.frame[2]=aspect;glow.frame[3]=_nvState.strength;
+					D3D11_MAPPED_SUBRESOURCE gm{};
+					if(SUCCEEDED(_context->Map(_glowCB.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&gm))) {
+						std::memcpy(gm.pData,&glow,sizeof(glow));_context->Unmap(_glowCB.Get(),0);
+						glowBuffer=_glowCB.Get();emission=overlay.glowField.view.Get();
+					}
+				}
+				_context->PSSetConstantBuffers(3,1,&glowBuffer);
+				_context->PSSetShaderResources(5,1,&emission);
+				if(glowDiagnosticChanged && layer.definition.nightVisionGlow.strength>0.f)
+					REX::INFO("NV glow receiver: owner='{}' texture='{}' mode={} field={} b3={} t5={} strength={:.3f}",
+						overlay.owner,layer.definition.texture,NVGlowModeName(diagnostic.GlowModeFor(overlay.owner)),
+						overlay.glowField.valid,glowBuffer!=nullptr,emission!=nullptr,layer.definition.nightVisionGlow.strength);
+				if(_engineLighting || diagnosticLayer) {
+					// Keep debug views available without a fresh engine capture.
+					// Clear stale world lights, then reapply only diagnostic fields.
+					if(!environmentApplied) {
+						envConstants={};
+						if(diagnosticLayer)ApplyMaterialDiagnosticConstants(diagnostic,overlay.owner,manualGain,constants,envConstants);
+					}
 					D3D11_MAPPED_SUBRESOURCE envMapped{};
 					if(SUCCEEDED(_context->Map(_envCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &envMapped))) {
 						std::memcpy(envMapped.pData,&envConstants,sizeof(envConstants));
@@ -1898,10 +2254,14 @@ namespace ovl
 					_context->PSSetConstantBuffers(1, 1, &none);
 				}
 				_context->PSSetShaderResources(0, 1, layer.texture.GetAddressOf());
-				_context->PSSetShaderResources(1, 1, layer.normalMap.GetAddressOf());
+				ID3D11ShaderResourceView* normalOrWet=layer.definition.blood.enabled && layer.definition.blood.flow ? layer.flowMask.Get() : layer.normalMap.Get();
+				_context->PSSetShaderResources(1, 1, &normalOrWet);
 				_context->PSSetShaderResources(2, 1, layer.materialMap.GetAddressOf());
 				ID3D11ShaderResourceView* sceneView=isGlass && _sceneValid ? _sceneView.Get() :
 					(!isGlass && constants.scene[2]>.5f ? _materialScene.view.Get() : nullptr);
+				// A blood layer owns t3 for its authored flow data; the slot is
+				// otherwise the scene copy, which ordinary artwork never samples.
+				if(!isGlass && layer.flowMap) sceneView=layer.flowMap.Get();
 				_context->PSSetShaderResources(3,1,&sceneView);
 				_context->PSSetShaderResources(4,1,_reflectionEnvironment.GetAddressOf());
 
@@ -1918,9 +2278,18 @@ namespace ovl
 				}
 
 				_visibilityProbe.Layer(_context.Get(),overlay.handle,layer.definition.texture.c_str(),constants.rect,constants.tint[3]);
-				_context->Draw(4, 0);
-
+				_context->PSSetShader(ordinary&&_artworkPS?_artworkPS.Get():_ps.Get(),nullptr,0);
+				// Charge each lit draw to its own slot when we have one, so a
+			// single launch reveals which layer dominates. More lit layers than
+					// slots fall back to the shared Material bucket.
+					auto kind=isGlass?GpuProfiler::DrawKind::Glass:layer.normalMap?GpuProfiler::DrawKind::Material:
+						artworkSlot<3?static_cast<GpuProfiler::DrawKind>(5+artworkSlot):GpuProfiler::DrawKind::Artwork;
+					if(kind==GpuProfiler::DrawKind::Material && materialSlot<6u)
+						kind=static_cast<GpuProfiler::DrawKind>(static_cast<unsigned>(GpuProfiler::DrawKind::Material0)+materialSlot);
+				{GpuProfiler::DrawScope timing(_gpuProfiler,_context.Get(),kind);_context->Draw(4,0);}
+				} // bounded impact stamps (ordinary artwork draws once)
 			}
+			DrawNightVisionHalation(overlay,target,width,height,diagnostic,materialDiagnostics.revision);
 		}
 		// Only now may the source contribution be withheld: this pass actually
 		// submitted lens NV, so NV is replaced rather than merely removed.
@@ -1957,8 +2326,8 @@ namespace ovl
 	{
 		if(_renderFaulted)return false;
 		for (const auto* list : {&_overlays,&_pendingDefault}) for (const auto& overlay : *list) {
-			if (overlay.handle == 0 ? (_visible && _opacity > 0.0f) :
-				(overlay.visible && overlay.opacity.value > 0.0f)) return true;
+			if (CameraAllows(overlay) && (overlay.handle == 0 ? (_visible && _opacity > 0.0f) :
+				(overlay.visible && overlay.opacity.value > 0.0f))) return true;
 		}
 		return false;
 	}
@@ -2120,11 +2489,17 @@ namespace ovl
 					layer.stagedTexture.Reset();
 					layer.stagedNormal.Reset();
 					layer.stagedMaterial.Reset();
+					layer.flowMap.Reset();
+					layer.stagedFlow.Reset();
+					layer.flowMask.Reset();
+					layer.stagedFlowMask.Reset();
 					layer.loaded = false;
 					layer.retry = {};
 				}
-				if (!preserveReady)
+				if (!preserveReady) {
 					overlay.active = false;
+					overlay.glowField.Reset();overlay.haloField.Reset();
+				}
 			}
 		if (!preserveReady) {
 			_textureBytes.clear();ResetSceneColor();_materialScene.Reset();
@@ -2301,6 +2676,20 @@ namespace ovl
 	{
 		std::scoped_lock lock(_mutex);
 		RevokeNVReplacementDrawn();
+		// Camera-specific artwork is gated at this draw boundary, before any
+		// Papyrus event/fade can catch up. Do not modify requested visibility.
+		const int camera=GetEngineCameraState();
+		for(auto& overlay:_overlays) {
+			const auto& policy=overlay.definition.when;
+			overlay.cameraVisibility.Observe(CameraPolicyAllows(policy.firstPerson,policy.thirdPerson,camera),
+				policy.firstPerson && policy.thirdPerson);
+		}
+		static int loggedCamera=-2;static double nextCameraLog{};
+		const double now=MonotonicSeconds();
+		if(camera!=loggedCamera && now>=nextCameraLog) {
+			REX::INFO("native camera visibility: state={} firstPerson={} thirdPerson={} (per-definition gate, no Papyrus delay)",camera,camera==0,camera==8);
+			loggedCamera=camera;nextCameraLog=now+.5;
+		}
 		_visibilityProbe.Begin(HasDrawableLayers(),_context.Get());
 		if(_visibilityProbe.Sampling()) {
 			REX::INFO("[visibility-probe] global visible={} opacity={:.4f} faulted={} owners={}",_visible,_opacity,_renderFaulted,_overlays.size());

@@ -11,16 +11,16 @@ bool ParseMaterialDiagnosticControl(std::string_view text,MaterialDiagnosticCont
         if(text.empty() || text.size()>4096)return false;
         std::string error;const auto root=json::Value::Parse(std::string(text),error);
         if(!error.empty() || !root.IsObject())return false;
-        constexpr std::array<std::string_view,15> keys{"schemaVersion","enabled","owner","mode","source",
-            "exposureStops","flatNormals","neutralAlbedo","unoccluded","neutralActorGain","logLights","note","directionalVisibilityOff","sceneReflectionOff","directSpecularOff"};
+        constexpr std::array<std::string_view,21> keys{"schemaVersion","enabled","owner","mode","source",
+            "exposureStops","flatNormals","neutralAlbedo","unoccluded","neutralActorGain","logLights","note","directionalVisibilityOff","sceneReflectionOff","directSpecularOff","nvGlow","sampleNVGlow","nvHalation","nvReferenceTone","nvHalationBoost","profile"};
         for(const auto& [key,value]:root.AsObject())
             if(std::find(keys.begin(),keys.end(),key)==keys.end())return false;
         const auto* schema=root.Find("schemaVersion");
         if(!schema || !schema->IsNumber() || schema->AsDouble()!=1)return false;
         MaterialDiagnosticControl control;
-        for(auto entry:{std::pair{"enabled",&control.enabled},std::pair{"flatNormals",&control.flatNormals},
+        for(auto entry:{std::pair{"enabled",&control.enabled},std::pair{"profile",&control.profile},std::pair{"flatNormals",&control.flatNormals},
                        std::pair{"neutralAlbedo",&control.neutralAlbedo},std::pair{"unoccluded",&control.unoccluded},
-                       std::pair{"neutralActorGain",&control.neutralActorGain},std::pair{"logLights",&control.logLights},
+                       std::pair{"neutralActorGain",&control.neutralActorGain},std::pair{"logLights",&control.logLights},std::pair{"sampleNVGlow",&control.sampleNVGlow},std::pair{"nvHalation",&control.nvHalation},std::pair{"nvHalationBoost",&control.nvHalationBoost},std::pair{"nvReferenceTone",&control.nvReferenceTone},
                        std::pair{"directionalVisibilityOff",&control.directionalVisibilityOff},
                        std::pair{"sceneReflectionOff",&control.sceneReflectionOff},
                        std::pair{"directSpecularOff",&control.directSpecularOff}}) {
@@ -29,6 +29,7 @@ bool ParseMaterialDiagnosticControl(std::string_view text,MaterialDiagnosticCont
                 *entry.second=value->AsBool();
             }
         }
+        control.nvReferenceToneOverride=root.Find("nvReferenceTone")!=nullptr;
         if(const auto* value=root.Find("owner")) {
             if(!value->IsString() || value->AsString().size()>128)return false;
             for(unsigned char ch:value->AsString())if(ch<32 || ch==127)return false;
@@ -47,11 +48,22 @@ bool ParseMaterialDiagnosticControl(std::string_view text,MaterialDiagnosticCont
             if(found==kMaterialDiagnosticSources.end())return false;
             control.source=static_cast<unsigned>(found-kMaterialDiagnosticSources.begin());
         }
+        if(const auto* value=root.Find("nvGlow")) {
+            if(!value->IsString())return false;
+            const auto& mode=value->AsString();
+            if(mode=="off")control.nvGlow=NVGlowMode::Off;
+            else if(mode=="source-only")control.nvGlow=NVGlowMode::SourceOnly;
+            else if(mode=="on")control.nvGlow=NVGlowMode::On;
+            else return false;
+        }
         if(const auto* value=root.Find("exposureStops")) {
             if(!value->IsNumber() || !std::isfinite(value->AsDouble()) || std::abs(value->AsDouble())>8)return false;
             control.exposureStops=value->AsFloat();
         }
-        if(const auto* value=root.Find("note"))if(!value->IsString() || value->AsString().size()>256)return false;
+        if(const auto* value=root.Find("note")) {
+            if(!value->IsString() || value->AsString().size()>256)return false;
+            std::copy(value->AsString().begin(),value->AsString().end(),control.note.begin());
+        }
         result=control;return true;
     } catch(...) {return false;}
 }

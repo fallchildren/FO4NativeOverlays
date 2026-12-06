@@ -12,6 +12,7 @@
 #include "Lighting.h"
 #include "EnvironmentLight.h"
 #include "DirectionalVisibility.h"
+#include "NightVisionGlow.h"
 
 namespace ovl
 {
@@ -44,12 +45,38 @@ namespace ovl
 		std::string dropletsMap, rivuletsMap;
 	};
 
+	// Engine-driven blood: the layer's opacity follows the game's own blood
+	// state (screen splatter, weapon blood, body decals) instead of a timer, so
+	// artwork appears and clears when the engine's decals do. Authored artwork
+	// only; the engine's decal placement is never copied.
+	struct BloodOverlay
+	{
+		bool enabled{};
+		float maxOpacity{.75f};   // ceiling applied to the detected level
+		float threshold{.03f};   // levels at or below this draw nothing
+		// Thin viscous runnels animating the layer's own coverage. Speed is a
+		// multiplier on the authored creep rate; 0 keeps the splash static.
+		bool flow{};
+		bool varyPlacement{}; // opt-in stable layout per wet episode, not per hit
+		bool impactStamps{}; // bounded player-hit marks, 2x2 atlas of 256x384 cells
+		float flowSpeed{1.0f};
+		std::array<float,3> color{.34f,.035f,.03f}; // encoded blood-flow colour
+		// Toadstorm-compatible data: R,G normals; B,A flow vector controls.
+		// Linear data, never colour, and bound to the otherwise unused t3 slot for
+		// ordinary artwork layers.
+		std::string flowMap;
+		std::string flowMask; // linear R: authored soft downstream wet region (t1)
+	};
+
 	struct Layer
 	{
 		std::string texture;
-		std::string normalMap; // optional linear RGB XYZ DDS, +Y up
-		std::string materialMap; // linear R roughness / G specular / RGBA B metallic A visibility; requires normalMap
+		std::string normalMap; // linear XY normals, positive Z reconstructed, +Y up
+		std::string materialMap; // linear R specular strength, G smoothness, B env mask, A ambient visibility
 		DirectionalVisibility directionalVisibility; // optional tagged material atlas, not ambient AO
+		NightVisionGlow nightVisionGlow; // opt-in near-eye NV illumination, never grading
+		NightVisionHalation nightVisionHalation; // glass owner: highlight halo after artwork, before HUD
+		BloodOverlay blood; // opacity follows the engine's own blood state
 		float minimumAmbient{}; // optional artistic readability floor, linear 0..0.1
 		float normalStrength{ 1.0f };
 		float roughness{ 0.7f };
@@ -66,6 +93,14 @@ namespace ovl
 		bool scriptTint{ false }; // Multiply RGB by Papyrus params 0..2.
 		bool oversized{ true };     // pad so motion never exposes an edge
 	};
+
+	// Rain maps share runtime normal/material SRV slots with ordinary surfaces.
+	// Never infer structural occlusion from those slots: the source glass would
+	// otherwise mask its own opening immediately after we extract through it.
+	inline bool OccludesNightVisionSource(const Layer& layer) noexcept
+	{
+		return !layer.glass.enabled && !layer.normalMap.empty() && layer.blend==Blend::Normal;
+	}
 
 	struct Motion
 	{
@@ -102,6 +137,7 @@ namespace ovl
 	struct OverlayDefinition
 	{
 		int schemaVersion{1};
+		bool referenceNightVisionTone{}; // nightVisionTone: legacy (default) or reference
 		std::string name;
 		Match match;
 		When when;

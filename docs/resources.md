@@ -67,12 +67,51 @@ from render-thread setup in milliseconds. Compilation off-thread removes one
 known synchronous stall, not all possible loading cost: driver object creation,
 the environment cube and indivisible DDS uploads can still take time.
 
+### Persistent shader bytecode cache (development build)
+
+The current working-tree backend caches successful DXBC under
+`Data/ShaderCache/NativeOverlays`. This is a post-2.0.0 development feature, not
+functionality in the published 2.0.0 DLL. Lookup, hashing, reflection, misses and
+writes all run on the existing CPU worker, never the rendering hook. First
+compilation and D3D/driver object creation still cost time; a warm cache does not
+promise an instant overlay.
+
+The SHA-256 recipe includes complete source bytes, entry point/profile, compiler
+flags, the explicitly resolved compiler DLL's file digest and compilation policy.
+Current compilation supplies no external macros and uses a null include handler:
+external `#include` is unsupported and fails as before, not silently cached without
+its dependencies. Adding include support requires dependency validation and a
+cache-policy change. Records contain a recipe digest, bounded payload length and
+SHA-256 integrity digest; cached bytecode also passes container, reflection,
+stage/profile and applicable constant-buffer ABI validation. This is corruption
+detection, not authentication of local mod files.
+
+Five fixed entry slots (VSMain, PSMain, NVGlowPS, NVGlowMaskPS, NVHaloPS) hold at
+most 8 MiB each: under 41 MiB total. Source edits replace those slots rather than
+accumulating permutations. Missing, stale, oversized, partial or corrupt records
+are misses. Unavailable compiler identity disables caching. Failed writes leave
+successfully compiled shaders usable. Deleting the directory safely forces a
+rebuild; cache hits do not change resource readiness, retries or shader hot reload.
+
+Publication writes directly to the final slot with an exclusive Windows writer,
+not temporary-file renaming. Readers may conservatively miss while another
+process writes; integrity checks reject interrupted records. This follows the
+MO2/usvfs caution in the [FO4 Community Shaders reference](https://github.com/northaxosky/fallout4-community-shaders/tree/f42784c6ebc946454fb829871eaee07d1fc278af/src/Utils/ShaderCache),
+but does not claim certification across every mod-manager setup.
+
+The `shader cache` log reports hits, misses, rejected entries, write failures and
+worker I/O time. Generated caches are ignored by both repositories and absent
+from explicit package allowlists. No absolute compiler path or source text is
+stored in the record header.
+
 ## Budgets and limits
 
-Current fixed policy includes 16 definition jobs, 64 DDS tickets, 64 MiB of
-published CPU DDS payload and 256 MiB of estimated resident resources. Shared
-views count once. LRU retention is limited to 32 entries/128 MiB. These are
-format/mip estimates, not measured driver VRAM.
+Current fixed queue policy includes 16 definition jobs, 64 DDS tickets and
+64 MiB of published CPU DDS payload. Estimated resident resources default to
+256 MiB; startup `residentBudgetMiB` accepts 256..1024 for a local ceiling, not a
+reservation. See [settings](settings.md). Shared views count once. LRU retention
+remains limited to 32 entries/128 MiB. These are format/mip estimates, not measured
+driver VRAM.
 
 Upload submission targets at most two creations, 8 MiB and 2 ms per pass. One
 indivisible upload may exceed a target to make progress; these are **not hard

@@ -2,5 +2,8 @@
   "schemaVersion": 1,
   "engineLighting": true,
   "nightVision": true,
-  "diagnostics": false
+  "diagnostics": false,
+  "bloodProbe": false,
+  "residentBudgetMiB": 256,
+  "lightingReadCache": true
 }

@@ -61,7 +61,7 @@ inline bool ReadDefinitionFile(const std::string &path, OverlayDefinition &defin
 		if (definition.name.empty())
 			definition.name = source.stem().string();
 		for (auto &l : definition.layers)
-			for (auto *name : {&l.texture, &l.normalMap, &l.materialMap, &l.glass.dropletsMap, &l.glass.rivuletsMap})
+			for (auto *name : {&l.texture, &l.normalMap, &l.materialMap, &l.glass.dropletsMap, &l.glass.rivuletsMap, &l.blood.flowMap, &l.blood.flowMask})
 				if (!name->empty())
 					*name = (source.parent_path() / std::filesystem::path(*name)).lexically_normal().string();
 		return true;

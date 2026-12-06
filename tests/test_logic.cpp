@@ -6,6 +6,8 @@
 // arithmetic; a list of checks prints PASS/FAIL and returns non-zero on failure.
 
 #include "../native/src/Json.h"
+#include "../native/src/CameraVisibility.h"
+#include "../native/src/DiagnosticCapture.h"
 #include "../native/src/Overlay.h"
 #include "../native/src/Spring.h"
 #include "../native/src/ViewMotion.h"
@@ -282,6 +284,58 @@ void TestOverlayDefinition()
 
 int main()
 {
+	using PC=ovl::DiagnosticCapture;PC capture;
+	Check(capture.Update(false,false,0)==PC::Action::None,"profiling default has no side effects");
+	Check(capture.Update(true,false,0)==PC::Action::Start,"explicit rising edge starts bounded capture");
+	Check(capture.Update(true,true,1)==PC::Action::None,"same request never resets measurement window");
+	Check(capture.Update(true,true,5)==PC::Action::Sample,"capture emits a cached five-second report");
+	Check(capture.Update(true,true,30)==PC::Action::Stop,"capture self-disables after thirty seconds");
+	Check(capture.Update(true,false,31)==PC::Action::None,"expired request cannot restart indefinitely");
+	capture.Update(false,false,32);
+	Check(capture.Update(true,true,33)==PC::Action::Busy&&!capture.owned,"diagnostic never takes over an existing API capture");
+	Check(capture.Update(false,true,34)==PC::Action::None,"falling edge cannot stop someone else's API capture");
+	capture.Update(true,false,35);
+	Check(capture.Update(false,true,36)==PC::Action::Stop,"removing the request cancels owned capture early");
+	capture.Update(true,false,37);
+	Check(capture.Update(true,false,38)==PC::Action::None&&!capture.owned,"external API cancellation is respected");
+	{
+		ovl::OverlayDefinition d;std::string error;
+		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"blood.dds","blood":{"flow":true,"flowMap":"rain.dds","color":[0.34,0.035,0.03]}}]})",d,error),"blood has explicit parsed colour and rain-map data");
+		CheckNear(d.layers[0].blood.color[0],.34f,1e-6f,"blood red reaches parsed definition");
+		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"blood.dds","blood":{"flow":true,"flowMask":"wet.dds"}}]})",d,error)&&d.layers[0].blood.flowMask=="wet.dds","authored wet mask is parsed explicitly");
+		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"blood.dds","blood":{"flowMask":"wet.dds"}}]})",d,error),"wet mask requires flowing blood");
+		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"atlas.dds","blood":{"flow":true,"impactStamps":true,"flowMap":"paths.dds","flowMask":"wet.dds"}}]})",d,error)&&d.layers[0].blood.impactStamps,"per-hit stamp mode is explicit opt-in");
+		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"atlas.dds","blood":{"impactStamps":true}}]})",d,error),"impact stamps require flowing unlit blood");
+		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"atlas.dds","blood":{"flow":true,"impactStamps":true,"flowMap":"paths.dds","flowMask":"wet.dds","varyPlacement":true}}]})",d,error),"episode and per-hit variation cannot fight over UVs");
+		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"atlas.dds","blood":{"flow":true,"impactStamps":4}}]})",d,error),"impact stamp mode must be boolean");
+		for(const auto* colour:{"[1,2,3]","[0,0]","[0,0,\"red\"]"}) {
+			const auto text=std::string("{\"layers\":[{\"texture\":\"blood.dds\",\"blood\":{\"color\":")+colour+"}}]}";
+			Check(!ovl::ParseOverlay(text,d,error),"malformed or out-of-range blood colour is rejected");
+		}
+		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"blood.dds","lighting":true,"blood":{"flow":true}}]})",d,error),"flow cannot steal ambient constants from normal-lit materials");
+	}
+	Check(ovl::CameraPolicyAllows(true,false,0),"native camera gate allows first-person artwork in first person");
+	Check(!ovl::CameraPolicyAllows(true,false,8),"native camera gate hides first-person artwork in third person even before Papyrus fade");
+	Check(ovl::CameraPolicyAllows(false,true,8)&&!ovl::CameraPolicyAllows(false,true,0),"third-person-only artwork follows its explicit policy");
+	Check(!ovl::CameraPolicyAllows(true,false,5)&&!ovl::CameraPolicyAllows(true,false,9)&&!ovl::CameraPolicyAllows(true,false,-1),"camera-specific artwork is hidden during transition/unknown states");
+	Check(ovl::CameraPolicyAllows(true,true,0)&&ovl::CameraPolicyAllows(true,true,8)&&ovl::CameraPolicyAllows(true,true,-1),"explicit both-camera policy remains unrestricted");
+	Check(!ovl::CameraPolicyAllows(false,false,0)&&!ovl::CameraPolicyAllows(false,false,8),"disabled camera policy never draws");
+	{
+		ovl::CameraVisibilityTransition camera;
+		camera.Update(false,false,.1f);Check(camera.Alpha()==0,"camera is hidden immediately outside allowed state");
+		camera.Observe(true);Check(camera.Alpha()==0,"camera re-entry begins at zero independently of requested opacity");
+		camera.Update(true,false,.05f);const auto quarter=camera.Alpha();
+		Check(quarter>0&&quarter<.5f,"native camera fade advances on frame time");
+		camera.Observe(true);Check(camera.Alpha()==quarter,"draw observation does not restart an active fade");
+		camera.Update(true,false,.05f);Check(camera.Alpha()>.49f&&camera.Alpha()<.51f,"native fade reaches half at 100ms");
+		camera.Update(true,false,.1f);Check(camera.Alpha()==1,"native fade completes at 200ms");
+		camera.Observe(false);Check(camera.Alpha()==0,"rapid exit cuts alpha immediately even without a tick");
+		camera.Observe(true);Check(camera.Alpha()==0,"rapid re-entry starts a fresh fade");
+		camera.Update(true,false,0);Check(camera.Alpha()==0,"unready resource time does not consume the fade");
+		camera.Update(true,false,-1);Check(camera.Alpha()==0,"negative frame time cannot advance or corrupt alpha");
+		camera.Update(true,false,.01f,0);Check(camera.Alpha()==1,"zero duration is explicit immediate visibility");
+		camera.Update(false,true,0);Check(camera.Alpha()==1,"explicit unrestricted policy has no added camera fade");
+	}
 	{
 		ovl::ViewMotion m;
 		m.Update(3.13f, 0, 0.016f, 0.004f, 0.12f, 0.015f, false);

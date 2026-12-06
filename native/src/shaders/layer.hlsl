@@ -21,6 +21,8 @@
 #define NATIVE_OVERLAYS_DIRECTIONAL_VISIBILITY_ABI 1
 #define NATIVE_OVERLAYS_HEIGHT_SHADOW_ABI 1
 #define NATIVE_OVERLAYS_MINIMUM_AMBIENT_ABI 1
+#define NATIVE_OVERLAYS_NV_GLOW_ABI 1
+#define NATIVE_OVERLAYS_NV_HALATION_ABI 1
 
 struct VSOut
 {
@@ -60,9 +62,17 @@ cbuffer Quad : register(b0)
 cbuffer NightVision : register(b2)
 {
 	float4 nvTint;     // rgb evaluated tint, a evaluated tint strength
-	float4 nvGrading;  // x brightness, y contrast, z saturation
+	float4 nvGrading;  // x brightness, y contrast, z saturation, w world reference profile
 	float4 nvAdd;      // reserved, zero: native folds scalar parameter adds into grading
 	float4 nvControl;  // x enabled, y pass mode (0 artwork / 1 world), z age, w A/B mode
+};
+
+// Optional owner-local NV emission. Unbound b3 disables the entire feature.
+cbuffer NightVisionGlow : register(b3)
+{
+	float4 glowControl; // enabled, strength, screen-height radius, specular fraction
+	float4 glowEmitters[2]; // screen UV XY, virtual depth, reserved
+	float4 glowFrame; // extraction inverse size XY, viewport aspect, source activation
 };
 
 // Engine-derived lighting, separate PS register. When control.x is zero the
@@ -130,6 +140,7 @@ VSOut VSMain(uint id : SV_VertexID)
 Texture2D    layer  : register(t0);
 Texture2D    normalMap : register(t1); // glass: Toadstorm droplets data; other layers: normal map
 Texture2D    sceneColour : register(t3); // private copy of current pre-HUD composition
+Texture2D    nightVisionEmission : register(t5); // owner-local masked NV field, mip6=2x1
 TextureCube  steelEnvironment : register(t4); // optional shared linear HDR cube, mean luminance 1
 Texture2D    materialMap : register(t2); // glass: rivulets; material: specular strength/smoothness/environment mask/ambient visibility
 SamplerState sample : register(s0);
@@ -201,26 +212,43 @@ float MaterialHeightVisibility(float2 uv,float3 direction)
 	float sn=sin(transform.x),cs=cos(transform.x);
 	direction.xy=float2(cs*direction.x+sn*direction.y,-sn*direction.x+cs*direction.y);
 	direction=normalize(direction);
-	uint width=0,height=0;materialMap.GetDimensions(width,height);
+	uint width=0,height=0,levels=0;materialMap.GetDimensions(0,width,height,levels);
 	if(height<2 || (height&1)!=0) return 1.0;
 	float2 size=float2(width,height*.5);
+	// Highest mip index without a resource query in the per-light path.
+	float topMip=max(floor(log2(max(size.x,size.y))),0.0);
 	float2 at=clamp(uv*size,.5,size-.5);
 	float4 base=materialMap.SampleLevel(sample,(at+float2(0,size.y))/float2(width,height),0);
 	// Keep derivative quads participating even when a receiver is unsupported.
 	float h0=(base.r*(65280.0/65535.0)+base.g*(255.0/65535.0))*keyColor.w;
 	float visibility=1.0;
-	[unroll] for(int j=0;j<8;++j) {
+	// Screen-space footprint of the march, hoisted out of the loop: gradient ops
+	// are illegal inside divergent flow control, and this keeps the loop dynamic
+	// so the compiler does not unroll the largest block in the shader.
+	float2 uvFootprint=fwidth(uv);
+	float heightFootprint=max(fwidth(h0),1e-5);
+	float slopeFootprint=dot(abs(direction.xy),uvFootprint*size)+abs(direction.z);
+	// A real loop, not an unrolled one: unrolling this 8-step march is the single
+	// largest instruction block in the structural shader, and the pixel shader is
+	// ALU-bound at 1080p. Same sampling positions and maths.
+	[loop] for(int j=0;j<8;++j) {
 		float t=fillColor.w*((j+1.0)*(j+1.0)/64.0);
 		float2 p=uv+direction.xy*float2(1.0,-1.0)/sourceSize*t;
 		bool sampleInside=all(p>=0.0)&&all(p<=1.0);
 		float2 texel=clamp(p*size,.5,size-.5);
-		float4 field=materialMap.SampleLevel(sample,(texel+float2(0,size.y))/float2(width,height),0);
+		// Ray steps are many texels apart, so mip 0 here only thrashes the texture
+		// cache: a full-resolution random fetch per step, per light, per pixel.
+		// Sample at the coarsest level that still resolves the step spacing; the
+		// height field is smooth, so occlusion differs only at sub-texel scale.
+		float stepTexels=max(length(direction.xy)*t*sqrt(size.x*size.y),1.0);
+		float mip=clamp(floor(log2(stepTexels))-1.0,0.0,topMip);
+		float4 field=materialMap.SampleLevel(sample,(texel+float2(0,size.y))/float2(width,height),mip);
 		float h=(field.r*(65280.0/65535.0)+field.g*(255.0/65535.0))*keyColor.w;
 		float penetration=h-(h0+direction.z*t)-.0002;
 		// Footprint AA plus a slightly softer minimum, centered at the old
 		// threshold. Deterministic; no extra texture reads or temporal noise.
 		// Evaluate derivatives before the per-sample support/domain branch.
-		float halfWidth=clamp(.5*fwidth(penetration),.0003,.001);
+		float halfWidth=clamp(.5*(heightFootprint+slopeFootprint*t),.0003,.001);
 		float visible=1.0-smoothstep(.0002-halfWidth,.0002+halfWidth,penetration);
 		if(sampleInside && field.b>=.999) visibility=min(visibility,visible);
 	}
@@ -327,6 +355,48 @@ void AccumulateMaterialDirect(float2 geometryUV, float3 base, float3 n, float3 v
 	direct += contribution;
 	if (splitDiffuse) diffuse += MaterialDirectDiffuse(base, n, view, smoothness, light, radiance);
 }
+// NV is a near-eye source: do NOT attenuate it with the world-light helmet
+// entry gate. The authored local height field still supplies micro-visibility.
+// Converts NV image energy into illumination energy. Chosen so a typical bright
+// night-vision view visibly but softly lifts the interior; measured field values
+// near .1-.2 become .026-.05 linear, which stays well below the authored fill.
+static const float kNightVisionGlowIrradiance=24.0;
+
+void AccumulateNightVisionGlow(VSOut i,float2 uv,float3 base,float3 n,float3 view,
+	float smoothness,float environmentMask,float weight,bool splitDiffuse,
+	inout float3 total,inout float3 direct,inout float3 diffuse,out float3 isolated)
+{
+	isolated=0.0;
+	[branch] if(glowControl.x<=0.5 || glowControl.y<=0.0 || glowFrame.w<=0.0) return;
+	float2 screenUV=float2(i.viewClip.x*0.5+0.5,0.5-i.viewClip.y*0.5);
+	// One central visibility ray approximates the broad source, shared by
+	// both regions. Keep its derivatives OUTSIDE the rolled BRDF loop: FXC
+	// rejects gradient operations in that flow and unrolling the whole graph
+	// makes release optimization disproportionately expensive.
+	float2 middle=(glowEmitters[0].xy+glowEmitters[1].xy)*0.5;
+	float2 middleOffset=(middle-screenUV)*float2(max(glowFrame.z,0.01),-1.0);
+	float middleZ=max((glowEmitters[0].z+glowEmitters[1].z)*0.5,0.02);
+	float visibility=MaterialDirectionalVisibility(uv,normalize(float3(middleOffset,middleZ)));
+	[loop] for(uint j=0;j<2;++j) {
+		float3 power=max(nightVisionEmission.SampleLevel(sample,float2(0.25+0.5*j,0.5),6).rgb,0.0);
+		float2 offset=(glowEmitters[j].xy-screenUV)*float2(max(glowFrame.z,0.01),-1.0);
+		float falloff=exp2(-3.0*dot(offset,offset)/max(glowControl.z*glowControl.z,1e-4));
+		// Display-referred NV radiance is not radiometric irradiance: the image
+		// sits near .1-.3 while lit surfaces need O(1) input. This explicit
+		// constant converts sampled image energy into a usable illumination
+		// scale; glowControl.y remains the artistic 0..4 multiplier.
+		float3 radiance=power*(kNightVisionGlowIrradiance*glowControl.y*glowFrame.w*falloff);
+		float3 light=normalize(float3(offset,max(glowEmitters[j].z,0.02)));
+		radiance*=visibility;
+		float3 d=MaterialDirectDiffuse(base,n,view,smoothness,light,radiance);
+		float3 contribution=d;
+		[branch] if(glowControl.w>0.0)
+			contribution+=(MaterialDirect(base,n,view,smoothness,environmentMask,weight,light,radiance)-d)*glowControl.w;
+		total+=contribution;direct+=contribution;isolated+=contribution;
+		if(splitDiffuse) diffuse+=d;
+	}
+}
+
 // Source 0 all, 1 engine, 2 authored, 3 sun, 4..7 individual retained locals.
 float MaterialDiagnosticSource(uint requested, uint contribution)
 {
@@ -386,9 +456,25 @@ float Hash(float2 p)
 // Rain maps repeat in the Unity original. The compositor sampler clamps, so
 // wrap explicitly but derive LOD from the unwrapped coordinates (frac seams
 // otherwise select very coarse mips and erase the fine rivulet normals).
-float4 SampleRainMap(Texture2D map, float2 uv)
+float4 SampleRainMap(Texture2D map, float2 uv,float fixedLevel=-1)
 {
+	if(fixedLevel>=0)return map.SampleLevel(sample,frac(uv),fixedLevel);
 	return map.SampleGrad(sample, frac(uv), ddx(uv), ddy(uv));
+}
+// Derived from Toadstorm RainScrollerShader.shader (LGPL-2.1). Shared by
+// water and blood: RG normals, BA flow controls, dual-rest triangle blend.
+float4 AdvectRainRivulets(Texture2D dataMap,float2 uv,float seconds,float fixedLevel=-1)
+{
+	float4 field=SampleRainMap(dataMap,uv,fixedLevel);
+	float2 flow=lerp(float2(-.1,0),float2(.1,3),field.ba);
+	flow.y=-flow.y;
+	float t=seconds*.23;
+	float rest1=t-floor(t+.5)+.5;
+	float rest2=(t+.5)-floor(t+1)+.5;
+	float bias=pow(abs(2*(t-floor(t+.5))),2);
+	float2 shift=float2(0,-seconds*.2);
+	return lerp(SampleRainMap(dataMap,uv+flow*rest1+shift,fixedLevel),
+	            SampleRainMap(dataMap,uv+flow*rest2+shift,fixedLevel),bias);
 }
 float DropMask(float4 d, float strength)
 {
@@ -443,6 +529,56 @@ float3 ApplyNightVision(float3 colour, bool linearTarget)
 }
 
 
+// Optional world-only visual reference profile, not a reconstruction of the
+// engine HDR/adaptation chain. Legacy grading and illumination input stay intact.
+float3 ApplyNightVisionReference(float3 colour,bool linearTarget)
+{
+	if(nvControl.x<0.5)return colour;
+	float activation=saturate(nvTint.a);
+	if(activation<=0.0 && all(nvGrading.xyz==float3(1,1,1)))return colour;
+	float3 light=linearTarget ? max(colour,0.0) : SrgbToLinear(max(colour,0.0));
+	if(activation>0.0) {
+		float gain=lerp(1.0,1.25,activation);
+		light=light*gain/(1.0+light*(gain-1.0));
+	}
+	float3 display=LinearToSrgb(light);
+	if(activation>0.0)display=pow(max(display,0.0),1.0/lerp(1.0,1.10,activation));
+	float luma=dot(display,float3(.299,.587,.114));
+	display=lerp(luma.xxx,display,nvGrading.z)*nvGrading.x;
+	float contrast=lerp(nvGrading.y,min(nvGrading.y,1.0),.6*activation);
+	float3 toed=max((display-.5)*contrast+.5,0.0);
+	// Shadow toe: the linear contrast step clips every value below the pivot
+	// difference, which erased dim-but-present detail (shelf shadow, counter
+	// front). Below the pivot only, blend toward a black-preserving curve that
+	// stays monotonic, keeps 0 and 1 fixed and leaves midtones untouched.
+	float3 flattened=pow(max(display,0.0),contrast);
+	float3 toe=flattened*3.0/(1.0+2.0*flattened);
+	float lumaAfter=dot(display,float3(.299,.587,.114));
+	float toeWeight=(1.0-smoothstep(.02,.35,lumaAfter))*activation;
+	display=lerp(toed,toe,toeWeight);
+	// A bounded highlight shoulder, preserving black and mid-tone hue.
+	float peak=max(display.r,max(display.g,display.b));
+	float excess=max(peak-.8,0.0);
+	float shoulder=min(peak,.8)+excess/(1.0+excess/.2);
+	display*=lerp(1.0,shoulder/max(peak,1e-6),activation);
+	// Tint in linear light gives gentler grey-green than encoded-RGB tint.
+	light=SrgbToLinear(saturate(display));
+	light*=max(lerp(float3(1,1,1),nvTint.rgb,activation),0.0);
+	// Static screenshot-guided balance, NOT eye adaptation. The previous
+	// shadow recovery also lifted the middle range above the third-person
+	// reference. Scale encoded luminance, not individual RGB powers, so the
+	// evaluated tint's hue survives. Black stays black and the exponent fades
+	// to identity with NV activation; illumination extraction remains legacy.
+	float3 balanced=LinearToSrgb(light);
+	float displayLuma=dot(balanced,float3(.2126,.7152,.0722));
+	balanced*=pow(max(saturate(displayLuma),1e-6),.35*activation);
+	return linearTarget ? SrgbToLinear(balanced) : balanced;
+}
+float3 ApplyNightVisionWorld(float3 colour,bool linearTarget)
+{
+	return nvGrading.w>.5 ? ApplyNightVisionReference(colour,linearTarget) : ApplyNightVision(colour,linearTarget);
+}
+
 float4 GlassComposite(VSOut i, float aperture)
 {
 	float mask = saturate(aperture) * saturate(tint.a);
@@ -478,17 +614,7 @@ float4 GlassComposite(VSOut i, float aperture)
 	// RainScrollerShader.shader surf(): same UV scale for BOTH maps, original
 	// BA remap, dual-rest phases, squared triangle blend and _RivuletSpeed=.2.
 	// Only the Y displacement is inverted: image UVs here run down, Unity's up.
-	float4 rivulets = SampleRainMap(materialMap, uv);
-	float2 flow = lerp(float2(-0.1, 0.0), float2(0.1, 3.0), rivulets.ba);
-	flow.y = -flow.y;
-	float t = wet.x * 0.23;
-	float rest1 = t - floor(t + 0.5) + 0.5;
-	float rest2 = (t + 0.5) - floor(t + 1.0) + 0.5;
-	float bias = pow(abs(2.0 * (t - floor(t + 0.5))), 2.0);
-	float2 flowShift = float2(0.0, -wet.x * 0.2);
-	float4 rivA = SampleRainMap(materialMap, uv + flow * rest1 + flowShift);
-	float4 rivB = SampleRainMap(materialMap, uv + flow * rest2 + flowShift);
-	float4 rivuletsBlend = lerp(rivA, rivB, bias);
+	float4 rivuletsBlend = AdvectRainRivulets(materialMap,uv,wet.x);
 	float2 rivuletNormal = (rivuletsBlend.rg * 2.0 - 1.0) * strength * fade;
 
 	float2 normal = dropNormal + rivuletNormal;
@@ -514,27 +640,195 @@ float4 GlassComposite(VSOut i, float aperture)
 	return float4(max(result, 0.0) * mask, mask); // captured world was graded once already
 }
 
+float3 GlowSceneEmission(float2 uv)
+{
+	float3 scene=sceneColour.SampleLevel(sample,saturate(uv),0).rgb;
+	// The bootstrap source was already graded by the game. Match the world
+	// pass rather than applying the NV transform twice on that first frame.
+	float3 graded=nvControl.w>0.5 ? scene : ApplyNightVision(scene,params.x>0.5);
+	float3 sourceLinear=params.x>0.5 ? max(graded,0.0) : SrgbToLinear(max(graded,0.0));
+	// Soft intensity compression, not a hard green/white clamp.
+	return sourceLinear/(1.0+dot(sourceLinear,float3(0.2126,0.7152,0.0722)));
+}
+float3 NVOpticalBrightScene(float2 uv)
+{
+	float3 scene=sceneColour.SampleLevel(sample,saturate(uv),0).rgb;
+	float3 graded=nvControl.w>0.5 ? scene : ApplyNightVisionWorld(scene,params.x>0.5);
+	float3 colour=params.x>0.5 ? max(graded,0.0) : SrgbToLinear(max(graded,0.0));
+	// NV presets are often monochromatic. A Rec.709 luminance threshold
+	// rejected red/blue phosphors while accepting equal-amplitude green signals.
+	// Use peak-channel signal for the optical cutoff; preserve original RGB.
+	float luma=max(colour.r,max(colour.g,colour.b));
+	float knee=max(glowControl.w,.001);
+	float soft=clamp(luma-glowControl.z+knee,0.0,2.0*knee);
+	soft=soft*soft/(4.0*knee);
+	return colour*(max(luma-glowControl.z,soft)/max(luma,1e-5));
+}
+float4 NVGlowPS(VSOut i) : SV_TARGET
+{
+	float coverage=saturate(layer.Sample(sample,i.uv).a*tint.a);
+	if(coverage<=0.0 || nvControl.x<=0.5) return 0.0;
+	float2 uv=float2(i.viewClip.x*0.5+0.5,0.5-i.viewClip.y*0.5);
+	float2 d=glowFrame.xy*0.25;
+	float3 power;
+	if(glowControl.x>1.5) {
+		// Optical source: threshold individual world samples BEFORE reduction,
+		// using the displayed NV profile without irradiance compression.
+		power=(NVOpticalBrightScene(uv+d)+NVOpticalBrightScene(uv-d)
+			+NVOpticalBrightScene(uv+float2(d.x,-d.y))+NVOpticalBrightScene(uv+float2(-d.x,d.y)))*.25;
+	} else {
+		power=(GlowSceneEmission(uv+d)+GlowSceneEmission(uv-d)
+			+GlowSceneEmission(uv+float2(d.x,-d.y))+GlowSceneEmission(uv+float2(-d.x,d.y)))*.25;
+	}
+	return float4(power*coverage,coverage);
+}
+float4 NVGlowMaskPS(VSOut i) : SV_TARGET
+{
+	return float4(0.0,0.0,0.0,saturate(layer.Sample(sample,i.uv).a*tint.a));
+}
+
+// Optical halation samples its independent, already thresholded spatial field.
+// Never re-threshold interpolated taps: that erased small highlights in v1.
+float3 NVHaloBright(float2 uv)
+{
+	if(any(uv<0.0) || any(uv>1.0))return 0.0;
+	return max(nightVisionEmission.SampleLevel(sample,uv,0).rgb,0.0);
+}
+float4 NVHaloPS(VSOut i) : SV_TARGET
+{
+	// This entry reuses b3 as: strength, screen-height radius, threshold, knee.
+	// A small 3x3 Gaussian over the low-resolution field produces a broad
+	// optical halo without blurring the actual scene or the helmet artwork.
+	if(glowControl.x<=0.0 || glowFrame.w<=0.0)return 0.0;
+	float2 stepUV=float2(glowControl.y/max(glowFrame.z,0.1),glowControl.y);
+	float3 halo=0.0;
+	[unroll]for(int y=-1;y<=1;++y) {
+		[unroll]for(int x=-1;x<=1;++x) {
+			float weight=(x==0?2.0:1.0)*(y==0?2.0:1.0)/16.0;
+			halo+=NVHaloBright(i.uv+float2(x,y)*stepUV)*weight;
+		}
+	}
+	return float4(halo*glowControl.x*glowFrame.w,0.0);
+}
+
+// Blood runnels: thin, viscous gravity streaks. Columns hash their own phase,
+// width and creep rate, then two octaves of value noise warp the path sideways so
+// streaks meander, pinch and merge instead of falling in even straight lines.
+// Analytic throughout: no authored flow map and no state between frames. The
+// engine splatter level decides how many columns carry blood and gates the whole
+// effect, so it inherits the game's own fade-out.
+float BloodHash(float x)
+{
+	return frac(sin(x * 127.1) * 43758.5453);
+}
+
+float BloodNoise(float2 p)
+{
+	float2 i = floor(p);
+	float2 f = frac(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = BloodHash(i.x + i.y * 57.0);
+	float b = BloodHash(i.x + 1.0 + i.y * 57.0);
+	float c = BloodHash(i.x + (i.y + 1.0) * 57.0);
+	float d = BloodHash(i.x + 1.0 + (i.y + 1.0) * 57.0);
+	return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// Lateral drift. The large octave makes long sweeps across the visor, the small
+// one adds the wobble at the head of each streak.
+float BloodWarp(float2 uv, float time)
+{
+	float coarse = BloodNoise(uv * float2(1.3, 0.9) + float2(31.0, time * 0.02));
+	float mid    = BloodNoise(uv * float2(2.6, 1.7) + float2(0.0, time * 0.03));
+	float fine   = BloodNoise(uv * float2(6.1, -3.3) + float2(11.0, -time * 0.05));
+	return (coarse - 0.5) * 1.3 + (mid - 0.5) * 0.8 + (fine - 0.5) * 0.35;
+}
+
+float BloodRunnels(float2 uv, float time, float level, float speed)
+{
+	if (level <= 0.0 || speed <= 0.0) return 0.0;
+	// Nothing at all until the level is meaningfully wet, so the visor stays
+	// clean between fights instead of smearing faint streaks.
+	float show = smoothstep(0.05, 0.45, level);
+	if (show <= 0.0) return 0.0;
+
+	float  warp   = BloodWarp(uv, time);
+	float2 warped = float2(uv.x + warp * 0.055 * speed, uv.y);
+	float  total  = 0.0;
+	// Two column scales keep neighbouring streaks from lining up into a comb.
+	[unroll] for (int tier = 0; tier < 2; ++tier) {
+		float columns = tier == 0 ? 7.0 : 13.0;
+		float column  = floor(warped.x * columns);
+		float h       = BloodHash(column + tier * 31.0);
+		if (h > level * 0.85 + 0.1) continue;
+		// Width breathes along the path, which is what makes streaks pinch and merge.
+		float pinch  = 0.35 + BloodNoise(float2(warped.y * (tier == 0 ? 3.0 : 5.0), column * 0.7));
+		float rate   = (0.35 + 0.65 * BloodHash(column * 7.3 + tier)) * speed;
+		float centre = (column + 0.5) / columns + (BloodHash(column * 3.7 + tier) - 0.5) * 0.004;
+		float width  = (0.0011 + 0.0030 * BloodHash(column * 5.1 + tier)) * (tier == 0 ? 1.0 : 0.7) * pinch;
+		float across = 1.0 - smoothstep(width, width * 2.4, abs(warped.x - centre));
+		float phase  = frac(warped.y * (1.0 - 0.15 * BloodHash(column * 2.3)) - time * rate * 0.45 + h);
+		// Dense head, thinning tail: creeping fluid, not a fast rain streak.
+		float tail   = pow(1.0 - phase, 2.2);
+		float tip    = smoothstep(0.0, 0.05, phase) * smoothstep(1.0, 0.9, phase);
+		total = max(total, across * tail * tip);
+	}
+	return saturate(total) * show;
+}
+
+// Same texture, UV scale and advection as rain, at one quarter speed. BA
+// encodes flow, NOT density: coverage comes from the advected RG normal shape.
+// This is coloured coverage rather than refraction; no world-image blur.
+float BloodRunnelsMapped(float2 uv, float time, float level, float speed)
+{
+	if(level<=0 || speed<=0)return 0;
+	// Each atlas cell has its own complete path field; a small screen-space
+	// slice can contain no paths at all. Only horizontal shape mirroring is
+	// allowed, so local V and gravity always remain downward.
+	bool stamped=interiorAmbient.w>1.5;
+	float2 mapUV=(stamped?frac(uv*2):uv)*float2(stamped?2.0/3.0:transform.y,1)*(stamped?.7:.30);
+	// Small impact quads otherwise average thin normal ridges away. Keep
+	// authored path detail; water and ordinary full-visor blood retain gradients.
+	float4 field=AdvectRainRivulets(sceneColour,mapUV,time*speed*.25,interiorAmbient.w>1.5?0:-1);
+	float normalShape=length(field.rg*2-1);
+	// Exclude the neutral normal's RGBA8 quantisation noise on dry texels.
+	return saturate((normalShape-.012)*10)*smoothstep(.15,.65,level);
+}
+
+// Blood support is authored offline from the splash alpha. One filtered linear
+// t1 lookup replaces six sparse alpha taps and their divergent per-pixel gate.
+// This reduces shader work; it does not establish a cause/fix for the GPU hang.
+
+// Worker compiles this shared body twice, selecting the lean artwork entry
+// with a source prefix. Structural code is removed BEFORE HLSL optimization.
+#define NATIVE_OVERLAYS_ARTWORK_ABI 1
+#if defined(NATIVE_OVERLAYS_ARTWORK_ONLY)
+float4 PSArtwork(VSOut i) : SV_TARGET
+#else
 float4 PSMain(VSOut i) : SV_TARGET
+#endif
 {
 	// Dedicated lens night-vision pass (nvControl.y = 1): grade the world the
 	// viewer sees through the lens, not the visor artwork drawn on top of it.
 	// Without a private scene copy the renderer never submits this pass, so the
 	// original fullscreen contribution stays in place.
+#if !defined(NATIVE_OVERLAYS_ARTWORK_ONLY)
 	if (nvControl.x > 0.5 && nvControl.y > 0.5) {
 		float3 world = sceneColour.Sample(sample, i.uv).rgb;
 		// Diagnostic A/B modes selected by the control file.
 		if (nvControl.w > 2.5) {                                          // split A/B
 			// Left half: sampled world untouched. Right half: graded result.
 			if (i.uv.x < 0.5) return float4(world, 1.0);
-			float3 g = ApplyNightVision(max(world, 0.0), params.x > 0.5);
+			float3 g = ApplyNightVisionWorld(max(world, 0.0), params.x > 0.5);
 			return float4(lerp(g, float3(0.0, 0.6, 0.9), step(0.995, frac(i.uv.y * 40.0))), 1.0);
 		}
 		if (nvControl.w > 1.5) return float4(0.18, 0.18, 0.18, 1.0);      // pass writes?
 		if (nvControl.w > 0.5) return float4(world, 1.0); // raw/bootstrap, no grading
-		float3 graded = ApplyNightVision(max(world, 0.0), params.x > 0.5);
+		float3 graded = ApplyNightVisionWorld(max(world, 0.0), params.x > 0.5);
 		return float4(graded, 1.0);
 	}
 
+#endif
 	const float  t     = timing.x;
 	const float  fx    = timing.w;
 	const float2 uv0   = i.uv;
@@ -554,7 +848,27 @@ float4 PSMain(VSOut i) : SV_TARGET
 	}
 
 	float4 c = layer.Sample(sample, uv);
+	// Only negative wet.w selects blood. Rain time and material gain in wet.x
+	// must never enable runnels on ordinary artwork or normal-lit structures.
+	if (wet.w < -0.5) {
+		float level   = saturate(wet.z);
+		float runnels = wet.w < -1.5 ? BloodRunnelsMapped(uv0,t,level,wet.y)
+		                             : BloodRunnels(uv0,t,level,wet.y);
+		float support=surface.z<0 ? normalMap.SampleLevel(sample,uv0,0).r : c.a;
+		runnels*=saturate(support);
+		float added=saturate(runnels*level)*(1-c.a);
+		float combined=saturate(c.a+added);
+		// Straight-alpha composition in authored colour space, followed by the
+		// usual single transfer conversion and premultiplication below. The stamp
+		// atlas stores coverage only (its RGB is near-black), so colour comes from
+		// the validated blood.color field for the static mark and the running
+		// film alike; taking it from the atlas drew invisible black marks.
+		c.rgb=interiorAmbient.rgb;
+		c.a=combined;
+	}
+#if !defined(NATIVE_OVERLAYS_ARTWORK_ONLY)
 	if (glass.x > 0.5) return GlassComposite(i, c.a);
+#endif
 	// Dedicated glass-attached film: no scene sampling, so this is haze, not blur.
 	// The carrier alpha supplies the aperture/lower-edge mask. Only eligible
 	// layers consume breathing state; physical structure is untouched.
@@ -586,13 +900,14 @@ float4 PSMain(VSOut i) : SV_TARGET
 	c.a *= tint.a;
 	// Most interior pixels are the transparent viewing aperture. Avoid shading
 	// empty pixels; this does not alter coverage, optics, or unlit effects.
-	if (surface.x > 0.5 && c.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+	if (c.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
 	// Legacy/unlit layers retain their old RGB multiplier. Normal-lit surfaces
 	// apply environmental gain only to ambient, not powered interior lights.
 	if (surface.x < 0.5) c.rgb *= tint.rgb;
 
 	// Per-instance interior rig, not automatic environmental light sampling.
 	// Local lights and ambient remain independent; no light changes coverage.
+#if !defined(NATIVE_OVERLAYS_ARTWORK_ONLY)
 	if (surface.x > 0.5) {
 		// Reconstruct +Z so BC5 XY maps and RGB maps share one convention.
 		float2 normalXY = normalMap.Sample(sample, uv).xy * 2.0 - 1.0;
@@ -628,6 +943,17 @@ float4 PSMain(VSOut i) : SV_TARGET
 			if (debugMode == 4) display = environmentMask.xxx;
 			if (debugMode == 5) display = ambientVisibility.xxx;
 			return float4((params.x > 0.5 ? SrgbToLinear(display) : display) * c.a, c.a);
+		}
+		if(debugMode==15) {
+			// Raw field only: no albedo, BRDF, distance falloff or activation
+			// multiplier. Display each region on its corresponding screen half.
+			float3 energy=0.0;
+			if(debugSource==0 && glowControl.x>0.5 && glowFrame.w>0.0) {
+				float region=i.viewClip.x<0.0 ? 0.25 : 0.75;
+				energy=max(nightVisionEmission.SampleLevel(sample,float2(region,0.5),6).rgb,0.0);
+			}
+			energy*=debugExposure;
+			return float4((params.x>0.5 ? energy : LinearToSrgb(energy))*c.a,c.a);
 		}
 		float3 base = params.x > 0.5 ? saturate(c.rgb) : SrgbToLinear(saturate(c.rgb));
 		if (debugFlags & 2) base = float3(0.18, 0.18, 0.18);
@@ -690,6 +1016,12 @@ float4 PSMain(VSOut i) : SV_TARGET
 		}
 #endif
 
+		// Capture the NV term directly, not by subtracting nearly equal lit RGB.
+		// These views do not alter world NV, albedo, coverage or source strength.
+		float3 nvGlowLight=0.0;
+		if(debugSource==0) AccumulateNightVisionGlow(i,uv,base,n,view,smoothness,environmentMask,
+			specularWeight,splitDiffuse,linearColour,direct,directDiffuse,nvGlowLight);
+
         // Artistic dark readability: diffuse + faint ambient sheen, no cube boost.
         // Unit tests that assert physical illumination compile with
         // NATIVE_OVERLAYS_NO_ARTISTIC_FILL; production never defines it.
@@ -714,12 +1046,15 @@ float4 PSMain(VSOut i) : SV_TARGET
 		if (debugMode == 9) linearColour = indirectDiffuse + directDiffuse;
 		// Environment component views: steel only, no direct/diffuse contamination.
 		if (debugMode>=10 && debugMode<=14) linearColour=reflectionDiagnostic;
+		if(debugMode==16) linearColour=nvGlowLight;
 		linearColour *= debugExposure;
 		float3 encoded = linearColour <= 0.0031308 ? linearColour * 12.92
 			: 1.055 * pow(max(linearColour, 0.0), 1.0 / 2.4) - 0.055;
 		c.rgb = params.x > 0.5 ? linearColour : encoded;
+		if(debugMode==16) return float4(c.rgb*c.a,c.a);
 	}
 
+#endif
 	// --- post effects, applied after tint ----------------------------------
 	if (fx > FX_SCANLINE - 0.5 && fx < FX_SCANLINE + 0.5) {
 		// Fine horizontal lines, slowly drifting, plus a faint flicker.
@@ -760,3 +1095,4 @@ float4 PSMain(VSOut i) : SV_TARGET
 	c.rgb *= c.a;
 	return c;
 }
+

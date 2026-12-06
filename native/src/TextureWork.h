@@ -170,6 +170,8 @@ template <class Layers> bool CommitPreparedTextures(Layers &layers)
 			l.texture = std::move(l.stagedTexture);
 			l.normalMap = std::move(l.stagedNormal);
 			l.materialMap = std::move(l.stagedMaterial);
+			l.flowMap = std::move(l.stagedFlow);
+			l.flowMask = std::move(l.stagedFlowMask);
 		}
 	return true;
 }

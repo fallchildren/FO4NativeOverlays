@@ -10,6 +10,7 @@
 
 #include "Renderer.h"
 #include "NightVisionEvaluation.h"
+#include "BloodProbe.h"
 #include "Settings.h"
 
 namespace ovl

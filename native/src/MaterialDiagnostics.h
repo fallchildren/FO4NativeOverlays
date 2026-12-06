@@ -9,18 +9,46 @@
 
 namespace ovl {
 // Development-only views. Production material ABI 3 and both CB sizes stay fixed.
-inline constexpr std::array<std::string_view,15> kMaterialDiagnosticModes{
+inline constexpr std::array<std::string_view,17> kMaterialDiagnosticModes{
     "normal","normals","roughness","specular-weight","metallic","visibility",
     "ambient","direct","specular","diffuse","environment-raw","environment-illumination",
-    "environment-fresnel","environment-occlusion","environment-final"};
+    "environment-fresnel","environment-occlusion","environment-final",
+    "nv-glow-source","nv-glow-light"};
 inline constexpr std::array<std::string_view,8> kMaterialDiagnosticSources{
     "all","engine","authored","sun","local-0","local-1","local-2","local-3"};
+enum class NVGlowMode { Off, SourceOnly, On };
+inline const char* NVGlowModeName(NVGlowMode mode) noexcept {
+    switch(mode) {
+    case NVGlowMode::Off:return "off";
+    case NVGlowMode::SourceOnly:return "source-only";
+    default:return "on";
+    }
+}
 struct MaterialDiagnosticControl {
-    bool enabled{},flatNormals{},neutralAlbedo{},unoccluded{},neutralActorGain{},logLights{true},directionalVisibilityOff{},sceneReflectionOff{},directSpecularOff{};
+    bool enabled{},flatNormals{},neutralAlbedo{},unoccluded{},neutralActorGain{},logLights{true},sampleNVGlow{},directionalVisibilityOff{},sceneReflectionOff{},directSpecularOff{};
+    bool profile{}; // explicit global 30 s capture, independent of debug shading
+    bool nvHalation{true}; // independent optical A/B, not material illumination
+    bool nvHalationBoost{}; // explicit 16x optical-only diagnostic; default off
+    bool nvReferenceTone{},nvReferenceToneOverride{}; // explicit debug override; absent uses the shipped preset
     unsigned mode{},source{};
+    NVGlowMode nvGlow{NVGlowMode::On};
     float exposureStops{};
     std::array<char,129> owner{};
+    std::array<char,257> note{}; // request token: changing note must publish a new revision
     bool Matches(std::string_view value) const noexcept {return enabled && value==owner.data();}
+    // NV isolation is independent of material debug views; an empty owner means all.
+    NVGlowMode GlowModeFor(std::string_view value) const noexcept {
+        return !owner[0] || value==owner.data() ? nvGlow : NVGlowMode::On;
+    }
+    bool HalationFor(std::string_view value) const noexcept {
+        return owner[0] && value!=owner.data() ? true : nvHalation;
+    }
+    float HalationGainFor(std::string_view value) const noexcept {
+        return nvHalationBoost && (!owner[0] || value==owner.data()) ? 16.f : 1.f;
+    }
+    bool ReferenceToneFor(std::string_view value,bool presetReference=false) const noexcept {
+        return nvReferenceToneOverride && (!owner[0] || value==owner.data()) ? nvReferenceTone : presetReference;
+    }
     bool operator==(const MaterialDiagnosticControl&) const = default;
 };
 enum class MaterialDiagnosticStatus { Missing,Ready,Invalid,ReadFailed };

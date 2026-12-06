@@ -48,4 +48,8 @@ namespace ovl
 
 	// False while in menus or without a camera; identity detects state switches.
 	bool GetEngineViewAngles(float& yaw, float& pitch, const void*& identity);
+
+	// Current camera ID read directly at the render boundary, not a queued
+	// movement sample or Papyrus event. -1 means unavailable/invalid.
+	int GetEngineCameraState() noexcept;
 }

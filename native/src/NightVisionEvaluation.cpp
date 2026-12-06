@@ -430,6 +430,7 @@ bool ReadNVReplacementState(double now, NVReplacementState& out) {
 	if(!selected || (count>1 && !selected->suppressed)) return false;
 	const auto& s=*selected;
 	out.active=true;out.fromSource=true;out.sourceLocal=identities[s.sourceSlot].local;
+	out.strength=std::clamp(s.mergeStrength,0.f,1.f);
 	out.sourceSlot=s.sourceSlot;out.formID=s.formID;out.threadID=s.threadID;out.frame=s.mergeFrame;
 	out.generation=s.generation;out.sequence=s.sequence;out.suppressed=s.suppressed;
 	out.tint[0]=s.mult[13];out.tint[1]=s.mult[14];out.tint[2]=s.mult[15];out.tint[3]=s.mult[12];

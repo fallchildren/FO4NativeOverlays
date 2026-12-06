@@ -15,10 +15,12 @@
 
 namespace ovl {
 struct PreparedShaders {
-    std::string source, error;
-    std::vector<std::uint8_t> vertex, pixel;
-    double sourceMs{}, vertexMs{}, pixelMs{};
-    bool fallback{};
+    std::string source, error, glowError, haloError, artworkError;
+    std::vector<std::uint8_t> vertex, pixel, glow, glowMask, halo, artwork;
+    double sourceMs{}, vertexMs{}, pixelMs{}, glowMs{}, haloMs{}, artworkMs{};
+    bool fallback{},cacheEnabled{};
+    unsigned cacheHits{},cacheMisses{},cacheRejected{},cacheWriteFailures{};
+    double cacheMs{};
 };
 PreparedShaders CompileOverlayShaders();
 

@@ -18,7 +18,7 @@ static_assert(sizeof(ShaderQuadConstants) == 272);
 // a no-op and the accepted composite path stays bit-identical.
 struct ShaderNightVisionConstants {
   float tint[4];     // rgb = evaluated NV tint, a = evaluated tint strength
-  float grading[4];  // x brightness, y contrast, z saturation, w reserved
+  float grading[4];  // x brightness, y contrast, z saturation, w world-only reference selector
   float add[4];      // reserved, zero; parameter adds are folded into grading
   float control[4];  // x enabled, y pass mode (0 artwork / 1 world), z age, w A/B mode
 };

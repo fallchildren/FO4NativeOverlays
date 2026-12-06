@@ -41,6 +41,18 @@ namespace ovl
 		return true;
 	}
 
+	int GetEngineCameraState() noexcept
+	{
+		static_assert(RE::CameraState::kFirstPerson==0 && RE::CameraState::k3rdPerson==8);
+		__try {
+			auto* camera=RE::PlayerCamera::GetSingleton();
+			auto* state=camera?camera->currentState.get():nullptr;
+			if(!state)return -1;
+			const auto id=state->id.underlying();
+			return id<RE::CameraStates::kTotal?static_cast<int>(id):-1;
+		} __except(EXCEPTION_EXECUTE_HANDLER) {return -1;}
+	}
+
 	bool GetEngineViewAngles(float& yaw, float& pitch, const void*& identity)
 	{
 		auto* camera = RE::PlayerCamera::GetSingleton();

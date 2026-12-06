@@ -86,6 +86,7 @@ inline bool NVEvalFinite(const NVEvalSample& s)
 // source, accumulator or session.
 struct NVReplacementState {
 	bool active{}, fromSource{};
+	float strength{}; // evaluated merge strength, emission activation only (not another tint weight)
 	std::uint32_t sourceLocal{}, sourceSlot{}, formID{}, threadID{}, frame{};
 	std::uint64_t generation{}, sequence{};
 	bool suppressed{}; // this sample's engine contribution was actually withheld

@@ -21,6 +21,8 @@ const char* EngineLightingLayoutReason() noexcept { return "compiled-out-materia
 #endif
 
 #include <windows.h>
+#include "ReadRegionCache.h"
+#include "Settings.h"
 
 #include <atomic>
 #include <chrono>
@@ -33,6 +35,8 @@ namespace ovl
 	{
 		std::mutex mutex;
 		EnvironmentLightingSample latest;
+		thread_local ReadRegionCache readRegions;
+		thread_local bool capturing{};
 		std::uint32_t frameCounter{};
 		bool enabled{ false };
 		bool layoutChecked{};
@@ -47,11 +51,11 @@ namespace ovl
 		// Committed, readable, non-guard pages only. Defensive: this is not a
 		// lifetime guarantee, and it is deliberately the only read primitive so
 		// the portable fixtures exercise the same bounds policy.
-		bool Readable(const void* address, std::size_t size) noexcept
+		bool QueryReadable(const void* address, std::size_t size,MEMORY_BASIC_INFORMATION& info) noexcept
 		{
 			const auto start = reinterpret_cast<std::uintptr_t>(address);
 			if (start < 0x10000 || size == 0 || start + size < start) return false;
-			MEMORY_BASIC_INFORMATION info{};
+			if(capturing)++readRegions.queries;
 			if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info)) return false;
 			if (info.State != MEM_COMMIT || (info.Protect & PAGE_GUARD)) return false;
 			const auto access = info.Protect & 0xff;
@@ -61,21 +65,43 @@ namespace ovl
 			return start + size <= regionEnd;
 		}
 
+		bool Readable(const void* address,std::size_t size) noexcept {
+			if(capturing)++readRegions.reads;
+			const auto start=reinterpret_cast<std::uintptr_t>(address);
+			if(start<0x10000||!size||start>UINTPTR_MAX-size)return false;
+			if(readRegions.active&&readRegions.Contains(start,size)){++readRegions.hits;return true;}
+			MEMORY_BASIC_INFORMATION info{};
+			if(!QueryReadable(address,size,info))return false;
+			if(readRegions.active)readRegions.Remember(reinterpret_cast<std::uintptr_t>(info.BaseAddress),info.RegionSize);
+			return true;
+		}
+
+		__declspec(noinline) bool CopyGuarded(void* out,const void* source,std::size_t size) noexcept {
+			// Cached permissions are not lifetime proof. A leaf read fault must
+			// return false normally so C++ scene-lock cleanup is not bypassed.
+			__try {
+				auto* destination=static_cast<unsigned char*>(out);
+				const auto* bytes=static_cast<const volatile unsigned char*>(source);
+				for(std::size_t i=0;i<size;++i)destination[i]=bytes[i];
+				return true;
+			}
+			__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+		}
+
 		bool SafeRead(const void* base, std::size_t offset, void* value, std::size_t size) noexcept
 		{
 			const auto address = reinterpret_cast<std::uintptr_t>(base);
 			if (!base || offset > UINTPTR_MAX - address) return false;
 			const auto* source = reinterpret_cast<const void*>(address + offset);
 			if (!Readable(source, size)) return false;
-			std::memcpy(value, source, size);
-			return true;
+			return CopyGuarded(value,source,size);
 		}
 
 		bool Writable(const void* address,std::size_t size) noexcept
 		{
-			if(!Readable(address,size))return false;
+			// Lock writes always receive a fresh OS validation, never cached rights.
 			MEMORY_BASIC_INFORMATION info{};
-			if(VirtualQuery(address,&info,sizeof(info))!=sizeof(info))return false;
+			if(!QueryReadable(address,size,info))return false;
 			const auto access=info.Protect & 0xff;
 			return access==PAGE_READWRITE || access==PAGE_WRITECOPY ||
 				access==PAGE_EXECUTE_READWRITE || access==PAGE_EXECUTE_WRITECOPY;
@@ -348,7 +374,15 @@ namespace ovl
 		// after reset, and layout flags cannot race the reader.
 		std::scoped_lock lock(mutex);
 		if(!enabled)return;
+#if defined(NATIVE_OVERLAYS_ENGINE_CAPTURE_TESTS)
+		readRegions.Reset(true);
+#else
+		readRegions.Reset(GetRuntimeSettings().lightingReadCache);
+#endif
+		capturing=true;
 		latest=CaptureGuarded(++frameCounter);
+		latest.validationReads=readRegions.reads;latest.validationQueries=readRegions.queries;latest.validationHits=readRegions.hits;
+		capturing=false;readRegions.Reset(false);
 	}
 
 	EnvironmentLightingSample ReadEngineLightingFrame()

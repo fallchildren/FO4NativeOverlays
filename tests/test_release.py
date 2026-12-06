@@ -37,7 +37,8 @@ def payloads():
     result = {name: ('payload:' + name).encode() for name in FILES}
     result['Data/F4SE/Plugins/NativeOverlays.dll'] = metadata_dll()
     result['Data/F4SE/Plugins/NativeOverlays/settings.json'] = json.dumps(dict(
-        schemaVersion=1, engineLighting=True, nightVision=True, diagnostics=False)).encode()
+        schemaVersion=1, engineLighting=True, nightVision=True, diagnostics=False,
+        bloodProbe=False, residentBudgetMiB=256, lightingReadCache=True)).encode()
     result[NOTICE] = ("NativeOverlays 0.2.0 - licences\n" + SOURCE + '\n').encode()
     return result
 
@@ -149,7 +150,7 @@ class ReleaseTests(unittest.TestCase):
         changes = [
             ('native/build/NativeOverlays.dll', metadata_dll('1.0.0')),
             ('native/build/version.h', b'#define NO_VERSION_STRING "1.0.0"\n'),
-            ('config/settings.json', b'{"schemaVersion":1,"engineLighting":1,"nightVision":true,"diagnostics":false}'),
+            ('config/settings.json', b'{"schemaVersion":1,"engineLighting":1,"nightVision":true,"diagnostics":false,"bloodProbe":false}'),
             ('Data/NativeOverlays/glass-fx/toadstorm-droplets.dds', b'changed'),
             ('build/runtime/' + NOTICE, b'wrong version/source'),
         ]

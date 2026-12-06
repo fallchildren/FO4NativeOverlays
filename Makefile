@@ -28,7 +28,8 @@ PSC_HEADERS ?= $(ROOT)/scripts/Source
 PSC_FLAGS ?= $(BUILD)/native-api.flg
 PSC := scripts/Source/NativeOverlays.psc
 PEX := $(BUILD)/scripts/NativeOverlays.pex
-TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry shader_worker
+TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry shader_worker shader_cache nightvision_glow blood_probe
+SHADER_CHECK_ARGS ?= --compile-only
 HOST_TESTS := $(addprefix $(BUILD)/test_,$(TESTS))
 HOST_FLAGS := -std=c++20 -pthread -Wall -Wextra -O1
 HEADERS := $(wildcard native/src/*.h)
@@ -114,9 +115,21 @@ $(BUILD)/test_logic: tests/test_logic.cpp native/src/Json.cpp native/src/Overlay
 	@mkdir -p $(BUILD)
 	$(CXX) $(HOST_FLAGS) -o $@ tests/test_logic.cpp native/src/Json.cpp native/src/Overlay.cpp
 
+$(BUILD)/test_nightvision_glow: tests/test_nightvision_glow.cpp native/src/Json.cpp native/src/Overlay.cpp $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(HOST_FLAGS) -o $@ tests/test_nightvision_glow.cpp native/src/Json.cpp native/src/Overlay.cpp
+
+$(BUILD)/test_shader_cache: tests/test_shader_cache.cpp native/src/ShaderCache.cpp $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(HOST_FLAGS) -o $@ tests/test_shader_cache.cpp native/src/ShaderCache.cpp
+
 $(BUILD)/test_hardening: tests/test_hardening.cpp native/src/Json.cpp native/src/Overlay.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(HOST_FLAGS) -o $@ tests/test_hardening.cpp native/src/Json.cpp native/src/Overlay.cpp
+
+$(BUILD)/test_blood_probe: tests/test_blood_probe.cpp $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(HOST_FLAGS) -o $@ tests/test_blood_probe.cpp
 
 $(BUILD)/test_settings: tests/test_settings.cpp native/src/Settings.cpp native/src/Json.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
@@ -179,13 +192,13 @@ license-file:
 check-shaders: toolchain $(D3DCOMPILER)
 	@mkdir -p $(BUILD)/shader-check
 	@set -euo pipefail; \
-	  flags=(--target=x86_64-pc-windows-msvc /std:c++latest /MT /EHsc /O2 /W3 \
+	  flags=(--target=x86_64-pc-windows-msvc /std:c++latest /MT /EHa /O2 /W3 \
 	    /DNOMINMAX /DWIN32_LEAN_AND_MEAN -Wno-msvc-not-found -Wno-pragma-pack -Wno-unknown-pragmas); \
 	  for dir in crt/include sdk/include/ucrt sdk/include/um sdk/include/shared sdk/include/winrt; do \
 	    flags+=(/imsvc "$(TOOLCHAIN)/xwin/$$dir"); \
 	  done; \
 	  objects=(); \
-	  for src in tests/check_shader_d3d.cpp native/src/Json.cpp native/src/Overlay.cpp native/src/DDSTextureLoader11.cpp native/src/MaterialScene.cpp; do \
+	  for src in tests/check_shader_d3d.cpp native/src/Json.cpp native/src/Overlay.cpp native/src/DDSTextureLoader11.cpp native/src/MaterialScene.cpp native/src/NightVisionGlowField.cpp; do \
 	    obj="$(BUILD)/shader-check/$$(basename "$${src%.cpp}").obj"; \
 	    clang-cl "$${flags[@]}" /c "$$src" "/Fo$$obj"; objects+=("$$obj"); \
 	  done; \
@@ -196,7 +209,7 @@ check-shaders: toolchain $(D3DCOMPILER)
 	    "/libpath:$(TOOLCHAIN)/xwin/sdk/lib/ucrt/x86_64" "$${objects[@]}" \
 	    d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib advapi32.lib; \
 	  cp "$(D3DCOMPILER)" "$(BUILD)/shader-check/d3dcompiler_47.dll"; \
-	  WINEDLLOVERRIDES=d3dcompiler_47=n WINEDEBUG="$${WINEDEBUG:--all}" wine $(BUILD)/shader-check/check_shader_d3d.exe --compile-only
+	  WINEDLLOVERRIDES=d3dcompiler_47=n WINEDEBUG="$${WINEDEBUG:--all}" wine $(BUILD)/shader-check/check_shader_d3d.exe $(SHADER_CHECK_ARGS)
 
 # Production scene capture + real HLSL against synthetic directional radiance.
 check-material-lighting: check-shaders
@@ -212,6 +225,10 @@ check-material-lighting: check-shaders
 	  WINEDLLOVERRIDES=d3dcompiler_47=n WINEDEBUG="$${WINEDEBUG:--all}" wine $(BUILD)/shader-check/check_material_lighting_d3d.exe
 
 check-shaders-d3d: check-shaders
+
+.PHONY: check-nv-glow
+check-nv-glow:
+	$(MAKE) check-shaders SHADER_CHECK_ARGS=--nv-glow-study
 
 package: test native pex licenses check-shaders
 	$(PYTHON) tests/check_release.py --version "$(VERSION)" --source-url "$(SOURCE_URL)"

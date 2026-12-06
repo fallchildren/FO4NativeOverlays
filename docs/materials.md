@@ -39,6 +39,13 @@ see [projection](view-projection.md).
 Height-field visibility affects direct lighting only; see
 [height shadows](height-shadows.md). Glass retains its separate optical path.
 
+## NV interior glow prototype
+
+An optional post-2.0.0 extension adds diffuse-dominant illumination driven by the
+NV image to selected structural layers. It uses existing material channels and
+normals; it is not artwork grading or a replacement for the authored cubemap.
+See [NV interior glow](night-vision-glow.md) for opt-in settings and limits.
+
 ## Environment reflections
 
 An optional `Data/F4SE/Plugins/NativeOverlays/steel-environment.dds` supplies the

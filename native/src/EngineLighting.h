@@ -36,6 +36,7 @@ struct EnvironmentLightingSample {
 	// Invalid data, shape, inactive, room/portal/strict scope, source flags,
 	// negligible influence. Counts cover this candidate list, not all lights.
 	std::array<std::uint32_t,6> lightRejected{};
+	std::uint32_t validationReads{},validationQueries{},validationHits{};
 	double timestamp{};
 	bool valid{}, sunValid{}, localsValid{};
 	const char* status{"unavailable"};
