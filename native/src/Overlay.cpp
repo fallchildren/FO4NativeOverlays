@@ -170,6 +170,12 @@ namespace ovl
 			}
 			if (const auto* glass=node.Find("glass")) {
 				if(!glass->IsObject()) return ctx.Fail("glass must be an object");
+				// Reject unknown keys: a typo such as "droplets" was previously ignored,
+				// so the layer silently rendered different art than the author asked for.
+				for(const auto& member:glass->AsObject())
+					if(member.first!="tintStrength"&&member.first!="rainStrength"&&member.first!="refractionPixels"&&
+					   member.first!="dropletsMap"&&member.first!="rivuletsMap")
+						return ctx.Fail("unknown glass field \""+member.first+"\"");
 				out.glass.enabled=true;
 				for(const auto* field:{"tintStrength","rainStrength","refractionPixels"})
 					if(const auto* v=glass->Find(field);v && (!v->IsNumber() || !std::isfinite(v->AsFloat())))
@@ -377,13 +383,20 @@ namespace ovl
 	void ApplyFeatures(const Features& features, std::vector<Layer>& layers)
 	{
 		if(!features.declared)return;
+		// A feature block names the artwork it wants to change. Omitting a path must
+		// not silently replace what the layer already authored, otherwise adding a
+		// `features` block would rewrite every layer's art to the framework default.
+		auto pick=[](const std::string& requested,const char* frameworkDefault,std::string& current) {
+			if(!requested.empty())current=FrameworkAsset(requested,frameworkDefault);
+			else if(current.empty()&&frameworkDefault&&*frameworkDefault)current=frameworkDefault;
+		};
 		for(auto& layer:layers) {
 			if(layer.glass.enabled) {
 				if(!features.rain)layer.glass.rainStrength=0.f;
 				else {
 					layer.glass.rainStrength*=features.rainStrength;
-					layer.glass.dropletsMap=FrameworkAsset(features.rainDroplets,kDefaultRainDroplets);
-					layer.glass.rivuletsMap=FrameworkAsset(features.rainRivulets,kDefaultRainRivulets);
+					pick(features.rainDroplets,kDefaultRainDroplets,layer.glass.dropletsMap);
+					pick(features.rainRivulets,kDefaultRainRivulets,layer.glass.rivuletsMap);
 				}
 			}
 			if(layer.breath) {
@@ -396,8 +409,8 @@ namespace ovl
 			if(layer.blood.enabled) {
 				if(!features.blood)layer.blood.enabled=false;
 				else {
-					layer.texture=FrameworkAsset(features.bloodStamps,kDefaultBloodStamps);
-					if(layer.blood.flow)layer.blood.flowMask=FrameworkAsset(features.bloodWet,kDefaultBloodWet);
+					pick(features.bloodStamps,kDefaultBloodStamps,layer.texture);
+					if(layer.blood.flow)pick(features.bloodWet,kDefaultBloodWet,layer.blood.flowMask);
 				}
 			}
 			if(layer.nightVisionGlow.strength>0.f && !features.nightVision) {

@@ -2495,7 +2495,10 @@ namespace ovl
 		auto* instance = FindInstance(owner, handle);
 		if (!instance) return false;
 		if (key == "hidden") { instance->intentHidden = false; return true; }
-		if (key == "worn") { instance->wornSatisfied = true; return true; }
+		// Clearing must return to the same fail-closed default staging uses, not to
+		// "visible": a definition that declares a wearable stays hidden until a
+		// script reports the equipment state again.
+		if (key == "worn") { instance->wornSatisfied = instance->definition.when.wornSlots.empty(); return true; }
 		return instance->intents.erase(key) != 0;
 	}
 

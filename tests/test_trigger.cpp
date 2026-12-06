@@ -113,8 +113,22 @@ int main()
 			Check(d.layers[0].glass.dropletsMap == ovl::kDefaultRainDroplets, "@default marker maps to framework artwork");
 			Check(d.layers[0].glass.rivuletsMap == "mine/wet.dds", "explicit override is preserved verbatim");
 		}
+		// Adding a features block must not replace art the layer already names.
+		{
+			auto d = Parse(R"({"features": {"rain": {"enabled": true}}, "layers": [{"texture": "a.dds", "glass": {"rainStrength": 1, "dropletsMap": "mine/drops.dds", "rivuletsMap": "mine/wet.dds"}}]})");
+			Check(d.layers[0].glass.dropletsMap == "mine/drops.dds" && d.layers[0].glass.rivuletsMap == "mine/wet.dds",
+				"omitted feature paths keep the layer's authored rain art");
+		}
+		{
+			auto d = Parse(R"({"features": {"blood": {"enabled": true}}, "layers": [{"texture": "mine/blood.dds", "blood": {"flow": true, "flowMask": "mine/wet.dds"}}]})");
+			Check(d.layers[0].texture == "mine/blood.dds" && d.layers[0].blood.flowMask == "mine/wet.dds",
+				"omitted blood stamps keep the layer's authored atlas and mask");
+		}
 		MustFail(std::string(R"({"features": {"rain": {"strength": 9}}, )") + kLayer + "}", "features.rain.strength");
 		MustFail(std::string(R"({"features": {"blood": []}, )") + kLayer + "}", "features");
+		// A typo in a glass key must fail loudly instead of rendering other art.
+		MustFail(std::string(R"({"layers": [{"texture": "a.dds", "glass": {"droplets": "x.dds"}}]})"), "unknown glass field");
+		MustFail(std::string(R"({"layers": [{"texture": "a.dds", "glass": {"rainStrength": 1, "drops": 2}}]})"), "unknown glass field");
 
 		// Intent keys are the schema for script writes, so they carry type and range.
 		{

@@ -21,6 +21,11 @@ one block at a time.
   re-derive equipment from events. A definition that declares `trigger.worn` starts
   **hidden** until the first report, so it cannot flash on before a script runs.
 * Custom shader entry points and per-definition MCM pages are out of scope for 3.0.
+* **Declared intents are stored, validated and queryable, but nothing consumes them
+  visually yet.** `SetInstanceNumber("charge", …)` reaches the definition's schema
+  and is range-checked; no shader parameter is driven by it. Treat the API as the
+  stable surface and the visual wiring as pending, rather than assuming a value
+  change is observable on screen.
 
 Where this document and `docs/overlay-format.md` disagree, this one wins for new work.
 
