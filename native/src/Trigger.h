@@ -97,7 +97,7 @@ namespace ovl
 		};
 		Type type{ Type::Boolean };
 		float minimum{ 0.0f }, maximum{ 1.0f };
-		bool mayForceShow{};
+		// No "force show" flag: a script may veto or scale, never create capability.
 	};
 
 	// Compiled predicate lists from `trigger.showWhen` / `trigger.hideWhen`.

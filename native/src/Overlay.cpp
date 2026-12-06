@@ -107,6 +107,18 @@ namespace ovl
 			for(const auto* key:keys)if(const auto* v=node.Find(key);v && !v->IsBool())return ctx.Fail(std::string(key)+" must be boolean");
 			return true;
 		}
+		// Unknown keys are authoring errors, not silent no-ops: a typo used to parse clean
+		// and render something different from what the definition asked for.
+		bool OnlyFields(const json::Value& node, std::initializer_list<const char*> keys, ParseContext& ctx,
+			const char* prefix)
+		{
+			for(const auto& member:node.AsObject()) {
+				bool known=false;
+				for(const auto* key:keys)if(member.first==key){known=true;break;}
+				if(!known)return ctx.Fail(std::string(prefix)+" has unknown field \""+member.first+"\"");
+			}
+			return true;
+		}
 		bool SafeText(const std::string& value, std::size_t max)
 		{ return value.size()<=max && std::none_of(value.begin(),value.end(),[](unsigned char c){return c<32;}); }
 		bool StringArray(const json::Value& node, const char* key, std::vector<std::string>& out, ParseContext& ctx)
@@ -468,6 +480,7 @@ namespace ovl
 		// existing definitions keep working during migration.
 		if (const auto* trigger = root.Find("trigger")) {
 			if(!trigger->IsObject())return ctx.Fail("trigger must be an object");
+			if(!OnlyFields(*trigger,{"showWhen","hideWhen","autoStart","fade","worn"},ctx,"trigger"))return false;
 			if(!BooleanFields(*trigger,{"autoStart"},ctx))return false;
 			std::vector<std::string> showWhen, hideWhen;
 			if(!StringArray(*trigger,"showWhen",showWhen,ctx) || !StringArray(*trigger,"hideWhen",hideWhen,ctx))return false;
@@ -476,7 +489,10 @@ namespace ovl
 			if(!triggerError.empty())return ctx.Fail(triggerError);
 			compiled.autoStart = trigger->GetBool("autoStart", false);
 			if(const auto* fade = trigger->Find("fade")) {
-				if(!fade->IsObject() || !NumericFields(*fade,{"in","out"},ctx))return ctx.Fail("trigger.fade requires numeric in and out");
+				if(!fade->IsObject())return ctx.Fail("trigger.fade must be an object");
+				// Split so the specific unknown-field message survives the generic one.
+				if(!OnlyFields(*fade,{"in","out"},ctx,"trigger.fade"))return false;
+				if(!NumericFields(*fade,{"in","out"},ctx))return ctx.Fail("trigger.fade requires numeric in and out");
 				compiled.fadeIn = fade->GetFloat("in", 0.0f);
 				compiled.fadeOut = fade->GetFloat("out", 0.0f);
 				if(!std::isfinite(compiled.fadeIn) || !std::isfinite(compiled.fadeOut) ||
@@ -485,6 +501,7 @@ namespace ovl
 			}
 			if(const auto* worn = trigger->Find("worn")) {
 				if(!worn->IsObject())return ctx.Fail("trigger.worn must be an object");
+				if(!OnlyFields(*worn,{"slots","forms","keyword"},ctx,"trigger.worn"))return false;
 				compiled.usesWorn = true;
 				if(const auto* slots = worn->Find("slots")) {
 					if(!slots->IsArray() || slots->AsArray().empty() || slots->AsArray().size() > 32)
@@ -551,7 +568,11 @@ namespace ovl
 			if(!keys->IsObject() || keys->AsObject().size() > 32)return ctx.Fail("intentKeys must be an object of at most 32 declared keys");
 			for(const auto& [key, node] : keys->AsObject()) {
 				if(key.empty() || !SafeText(key,64))return ctx.Fail("intentKeys names must be bounded, printable strings");
+				// "hidden" and "worn" are framework policy; declaring them would be
+				// shadowed by the built-in handling, so it is an authoring error.
+				if(key=="hidden" || key=="worn")return ctx.Fail("intentKeys " + key + " is a built-in key and cannot be declared");
 				if(!node.IsObject())return ctx.Fail("intentKeys." + key + " must be an object");
+				if(!OnlyFields(node,{"type","range"},ctx,("intentKeys."+key).c_str()))return false;
 				IntentKey intent;
 				const auto* type = node.Find("type");
 				if(!type || !type->IsString())return ctx.Fail("intentKeys." + key + " requires a type of bool or number");
@@ -565,10 +586,6 @@ namespace ovl
 					intent.maximum = range->AsArray()[1].AsFloat();
 					if(!std::isfinite(intent.minimum) || !std::isfinite(intent.maximum) || intent.minimum >= intent.maximum)
 						return ctx.Fail("intentKeys." + key + " range must be finite and increasing");
-				}
-				if(const auto* force = node.Find("mayForceShow")) {
-					if(!force->IsBool())return ctx.Fail("intentKeys." + key + " mayForceShow must be boolean");
-					intent.mayForceShow = force->AsBool();
 				}
 				out.intentKeys[key] = intent;
 			}

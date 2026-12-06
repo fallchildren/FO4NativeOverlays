@@ -21,6 +21,17 @@ one block at a time.
   re-derive equipment from events. A definition that declares `trigger.worn` starts
   **hidden** until the first report, so it cannot flash on before a script runs.
 * Custom shader entry points and per-definition MCM pages are out of scope for 3.0.
+* `trigger.worn` is a *declaration of intent for the mod's own script*, not a
+  native query. Native consumes only the reported boolean, so the authored
+  `slots`/`forms`/`keyword` are what your script should test — listing them does
+  not make native check equipment.
+* A definition using `trigger`, `features` or `intentKeys` will **not load on a
+  2.x runtime**, because those root keys are unknown there. That is the intended
+  fail-closed behaviour, but it means a definition is version-coupled: shipping
+  one to a 2.x install produces a load error, not a silent downgrade.
+* The Papyrus `SetInstanceIntent` family requires a **3.0.0+** runtime. The NCR
+  gate accepts 2.x only because every call it makes is a 2.x call; a mod calling
+  the intent natives must check `F4SE.GetPluginVersion("NativeOverlays") >= 50331648`.
 * **Declared intents are stored, validated and queryable, but nothing consumes them
   visually yet.** `SetInstanceNumber("charge", …)` reaches the definition's schema
   and is range-checked; no shader parameter is driven by it. Treat the API as the

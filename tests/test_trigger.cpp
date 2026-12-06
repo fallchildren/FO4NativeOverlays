@@ -79,7 +79,7 @@ int main()
 
 		// An overlay with no wearable ignores equipment state entirely.
 		{
-			auto d = Parse(std::string(R"({"trigger": {"hideIn": ["hud"]}, )") + kLayer + "}");
+			auto d = Parse(std::string(R"({"trigger": {"showWhen": []}, )") + kLayer + "}");
 			ovl::EngineState s{};
 			s.wornSatisfied = false;
 			Check(d.when.trigger.Evaluate(s), "unwearable overlay ignores worn state");
@@ -95,6 +95,13 @@ int main()
 		MustFail(std::string(R"({"trigger": {"worn": {"slots": [64]}}, )") + kLayer + "}", "trigger.worn.slots");
 		MustFail(std::string(R"({"trigger": {"worn": {}}, )") + kLayer + "}", "requires slots, forms or keyword");
 		MustFail(std::string(R"({"trigger": [], )") + kLayer + "}", "trigger must be an object");
+		// Unknown keys in nested blocks are authoring errors, not silent no-ops.
+		MustFail(std::string(R"({"trigger": {"showWhens": []}, )") + kLayer + "}", "trigger has unknown field");
+		MustFail(std::string(R"({"trigger": {"fade": {"in": 1, "when": 2}}, )") + kLayer + "}", "trigger.fade has unknown field");
+		MustFail(std::string(R"({"trigger": {"worn": {"slot": [32]}}, )") + kLayer + "}", "trigger.worn has unknown field");
+		// Built-in intent keys cannot be shadowed, and unknown declarations fail.
+		MustFail(std::string(R"({"intentKeys": {"hidden": {"type": "bool"}}, )") + kLayer + "}", "is a built-in key");
+		MustFail(std::string(R"({"intentKeys": {"charge": {"type": "number", "default": 1}}, )") + kLayer + "}", "intentKeys.charge has unknown field");
 
 		// features is framework policy folded into the layers that implement it.
 		{
