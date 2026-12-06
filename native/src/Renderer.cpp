@@ -53,14 +53,16 @@ namespace ovl
 
 		// Declarative gate: the authored trigger decides, engine state answers.
 		// Legacy definitions without a `trigger` block keep the previous policy.
-		bool InstanceAllows(const RenderOverlay& overlay) noexcept {
+		// The menu mask is passed in because it costs one engine lookup per known
+		// menu and must be sampled once per frame, not once per overlay.
+		bool InstanceAllows(const RenderOverlay& overlay, unsigned openMenus) noexcept {
 			const auto& when = overlay.definition.when;
 			if (!when.hasTrigger) return CameraAllows(overlay);
 			if (overlay.intentHidden) return false;
 			EngineState state;
 			state.firstPerson = GetEngineCameraState() == 0;
 			state.wornSatisfied = overlay.wornSatisfied;
-			state.openMenus = OpenMenuMask();
+			state.openMenus = openMenus;
 			return when.trigger.Evaluate(state);
 		}
 
@@ -72,7 +74,10 @@ namespace ovl
 			return when.firstPerson && when.thirdPerson;
 		}
 
-		float CameraFadeSeconds(const RenderOverlay& overlay) noexcept {
+		// Fade-in only: hiding is deliberately immediate (see
+		// CameraVisibilityTransition::Observe), so an authored `fade.out` cannot
+		// shorten or lengthen anything yet and is accepted as reserved syntax.
+		float CameraFadeInSeconds(const RenderOverlay& overlay) noexcept {
 			const auto& when = overlay.definition.when;
 			if (when.hasTrigger && when.trigger.fadeIn > 0.f) return when.trigger.fadeIn;
 			return 0.2f;
@@ -188,6 +193,9 @@ namespace ovl
 		{
 			RenderOverlay overlay;
 			overlay.definition = std::move(definition);
+			// Fail closed: a definition that declares a wearable stays hidden until a
+			// script reports the equipment state, instead of flashing on at load.
+			overlay.wornSatisfied = overlay.definition.when.wornSlots.empty();
 			overlay.requestedPath = overlay.definition.sourcePath;
 			overlay.interiorLighting.Initialize(overlay.definition.interiorLighting);
 			overlay.environmentLighting.Initialize(overlay.definition.environmentLighting);
@@ -348,11 +356,12 @@ namespace ovl
 		}));
 		TickBloodProbe(); // sole mutable mark consumer, under Renderer::_mutex
 		const int camera=GetEngineCameraState();
+		const unsigned openMenus = OpenMenuMask();
 		for (auto& overlay : _overlays) {
 			overlay.bloodAppearance.Observe(BloodLevel(),static_cast<std::uint64_t>(now.time_since_epoch().count()));
 			const auto& policy=overlay.definition.when;
-			overlay.cameraVisibility.Update(InstanceAllows(overlay), Unrestricted(overlay),
-				overlay.active?dt:0.f, CameraFadeSeconds(overlay));
+			overlay.cameraVisibility.Update(InstanceAllows(overlay, openMenus), Unrestricted(overlay),
+				overlay.active?dt:0.f, CameraFadeInSeconds(overlay));
 			if (overlay.handle != 0) overlay.opacity.Update(dt);
 			overlay.interiorLighting.Update(dt);
 			const bool visible = overlay.handle == 0 ? _visible : overlay.visible;
@@ -2758,8 +2767,9 @@ namespace ovl
 		// Camera-specific artwork is gated at this draw boundary, before any
 		// Papyrus event/fade can catch up. Do not modify requested visibility.
 		const int camera=GetEngineCameraState();
+		const unsigned openMenus=OpenMenuMask();
 		for(auto& overlay:_overlays) {
-			overlay.cameraVisibility.Observe(InstanceAllows(overlay), Unrestricted(overlay));
+			overlay.cameraVisibility.Observe(InstanceAllows(overlay,openMenus), Unrestricted(overlay));
 		}
 		static int loggedCamera=-2;static double nextCameraLog{};
 		const double now=MonotonicSeconds();

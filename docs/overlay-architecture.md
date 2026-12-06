@@ -11,14 +11,24 @@ one block at a time.
 
 * `combat:*` and `worldspace:*` predicates. Only `camera:<mode>` and `menu:<MenuName>`
   exist; any other kind is a load-time error, never a silent no-op.
+* `fade.out`. Hiding is deliberately immediate — camera-specific artwork must not
+  linger through a transition — so only `fade.in` currently has an effect. The key
+  is parsed and validated as reserved syntax, not silently reinterpreted.
 * `autoStart` is parsed and validated but does not create instances yet. Creation stays
   with the script until the ownership handover is finished.
 * `worn` is a predicate over state a script must report (`SetInstanceIntent
   ("worn", …)`), because only the VM can see equipment reliably. Native does not
-  re-derive equipment from events.
+  re-derive equipment from events. A definition that declares `trigger.worn` starts
+  **hidden** until the first report, so it cannot flash on before a script runs.
 * Custom shader entry points and per-definition MCM pages are out of scope for 3.0.
 
 Where this document and `docs/overlay-format.md` disagree, this one wins for new work.
+
+## Per-frame cost
+
+The menu bitset is sampled **once per frame**, not once per overlay: ten
+`GetMenuOpen` lookups with interned `BSFixedString`s. The predicate itself is a few
+bitwise tests, so gating several overlays costs the same as gating one.
 
 ## 1. The problem with 2.x
 
