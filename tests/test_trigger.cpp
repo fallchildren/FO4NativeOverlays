@@ -5,6 +5,8 @@
 #include "../native/src/Trigger.h"
 
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -41,10 +43,30 @@ namespace
 	}
 }
 
-int main()
+// Optional CLI: validate a real definition file with the shipping parser, so a
+// migration can be checked before it reaches the game.
+//   ./test_trigger --definition path/to/overlay.json
+int main(int argc, char **argv)
 {
 	try
 	{
+		for (int n = 1; n + 1 < argc; ++n) {
+			if (std::string(argv[n]) != "--definition")
+				continue;
+			std::ifstream file(argv[n + 1], std::ios::binary);
+			if (!file) {
+				std::cout << "FAIL definition file missing: " << argv[n + 1] << '\n';
+				return 1;
+			}
+			const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+			ovl::OverlayDefinition definition;
+			std::string error;
+			if (!ovl::ParseOverlay(text, definition, error)) {
+				std::cout << "FAIL definition rejected: " << error << '\n';
+				return 1;
+			}
+			std::cout << "PASS definition accepted: " << argv[n + 1] << " (" << definition.layers.size() << " layers)\n";
+		}
 		// Legacy definitions keep the 2.x policy exactly: no trigger, no features.
 		{
 			auto d = Parse(R"({"layers": [{"texture": "a.dds"}]})");

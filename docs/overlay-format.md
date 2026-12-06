@@ -93,6 +93,79 @@ hit; it is not a native screen-splatter notification. No engine objects are
 retained and no global effect containers are scanned. Save/load clears transient
 marks. Use the matching newer DLL; published 2.0.0 does not implement this mode.
 
+## `trigger`
+
+Declarative gating, evaluated natively every frame. Mutually exclusive with the
+legacy `when` block; supplying both is rejected.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `showWhen` | `[]` | Predicates that must **all** hold for the overlay to be visible. Empty means "no opinion". |
+| `hideWhen` | `[]` | Predicates that hide the overlay when **any** holds. |
+| `worn` | — | `{ "slots": [..], "forms": [..], "keyword": ".." }`, at least one field. |
+| `autoStart` | `false` | Reserved: accepted, but native code does not create instances yet. |
+| `fade.in` | `0` | Seconds. Native linear fade when the overlay becomes visible. |
+| `fade.out` | `0` | Accepted and validated, currently has no effect: hiding is immediate by design. |
+
+Predicates are `<camera>:<value>` (`firstPerson`, `thirdPerson`), `worn`,
+`notWorn`, `menu:<name>` or `notMenu:<name>`. Menu names are the engine's own
+strings (`PipboyMenu`, `DialogueMenu`, `TerminalMenu`, `WorkshopMenu`,
+`ExamineMenu`, `ScopeMenu`, `Console`, ...); an unknown name is a load error
+rather than a rule that never fires. Compilation starts closed, so a definition
+that declares a camera it cannot observe stays hidden instead of assuming it.
+
+`worn` is a **contract with your own script**: native code consumes only the
+boolean your script reports through `SetInstanceIntent("worn", true|false)`. It
+does not inspect equipment, so listing `slots`/`forms`/`keyword` documents intent
+and nothing else. Before the first report the overlay stays hidden.
+
+## `features`
+
+Opt-in framework effect bundles. Omitted paths keep whatever the layer authored;
+`"@default"` means "the framework's current artwork for this effect".
+
+```json
+"features": {
+  "rain":        { "enabled": true, "strength": 0.5, "droplets": "@default", "rivulets": "@default" },
+  "breathing":   { "enabled": true, "maxOpacity": 0.08 },
+  "blood":       { "enabled": true, "stamps": "@default", "wet": "@default" },
+  "nightVision": { "enabled": true }
+}
+```
+
+Blocks are folded into the layers that implement each feature, so per-layer
+tuning still wins where it exists.
+
+## `intentKeys`
+
+Declares the keys your script may set:
+
+```json
+"intentKeys": { "charge": { "type": "number", "min": 0, "max": 1 } }
+```
+
+`type` is `bool` or `number`; numeric keys require a finite, increasing `min`/`max`.
+`hidden` and `worn` are built in and cannot be redeclared. Calling `SetInstanceIntent`
+or `SetInstanceNumber` with an undeclared key, a wrong type or an out-of-range value
+returns false and changes nothing.
+
+**Declared intents do not drive anything visually yet.** They are stored, validated
+and range-checked, and the API is stable, but no shader parameter is wired to them.
+Do not ship a definition whose appearance depends on one.
+
+## Validating a definition
+
+The shipping parser is available as a CLI:
+
+```bash
+make -C third_party/native-overlays build/test_trigger
+third_party/native-overlays/build/test_trigger --definition Data/NativeOverlays/<mod>/<overlay>.json
+```
+
+It prints `PASS definition accepted: <path> (<n> layers)` or the exact rejection
+reason. Run it after any edit: a bad predicate or unknown nested key rejects the
+whole definition at runtime, which in game looks like a missing overlay.
+
 ## `when`
 
 | Field | Default | Meaning |
