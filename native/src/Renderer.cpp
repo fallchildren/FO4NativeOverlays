@@ -21,6 +21,7 @@
 #include "PipelineState.h"
 #include "EngineSwapChain.h"
 #include "CameraVisibility.h"
+#include "EngineState.h"
 #include "REX/LOG.h"
 
 #include "DDSTextureLoader11.h"
@@ -48,6 +49,33 @@ namespace ovl
 		bool CameraAllows(const RenderOverlay& overlay) noexcept {
 			return CameraPolicyAllows(overlay.definition.when.firstPerson,
 				overlay.definition.when.thirdPerson,GetEngineCameraState());
+		}
+
+		// Declarative gate: the authored trigger decides, engine state answers.
+		// Legacy definitions without a `trigger` block keep the previous policy.
+		bool InstanceAllows(const RenderOverlay& overlay) noexcept {
+			const auto& when = overlay.definition.when;
+			if (!when.hasTrigger) return CameraAllows(overlay);
+			if (overlay.intentHidden) return false;
+			EngineState state;
+			state.firstPerson = GetEngineCameraState() == 0;
+			state.wornSatisfied = overlay.wornSatisfied;
+			state.openMenus = OpenMenuMask();
+			return when.trigger.Evaluate(state);
+		}
+
+		// Both cameras authored means "never fade on a camera change", exactly as
+		// the 2.x policy behaved.
+		bool Unrestricted(const RenderOverlay& overlay) noexcept {
+			const auto& when = overlay.definition.when;
+			if (when.hasTrigger) return when.trigger.showCamera == kAnyCamera;
+			return when.firstPerson && when.thirdPerson;
+		}
+
+		float CameraFadeSeconds(const RenderOverlay& overlay) noexcept {
+			const auto& when = overlay.definition.when;
+			if (when.hasTrigger && when.trigger.fadeIn > 0.f) return when.trigger.fadeIn;
+			return 0.2f;
 		}
 
 		// Bounded, allocation-light diagnostic line for the observe-only NV probe.
@@ -323,8 +351,8 @@ namespace ovl
 		for (auto& overlay : _overlays) {
 			overlay.bloodAppearance.Observe(BloodLevel(),static_cast<std::uint64_t>(now.time_since_epoch().count()));
 			const auto& policy=overlay.definition.when;
-			overlay.cameraVisibility.Update(CameraPolicyAllows(policy.firstPerson,policy.thirdPerson,camera),
-				policy.firstPerson && policy.thirdPerson,overlay.active?dt:0.f);
+			overlay.cameraVisibility.Update(InstanceAllows(overlay), Unrestricted(overlay),
+				overlay.active?dt:0.f, CameraFadeSeconds(overlay));
 			if (overlay.handle != 0) overlay.opacity.Update(dt);
 			overlay.interiorLighting.Update(dt);
 			const bool visible = overlay.handle == 0 ? _visible : overlay.visible;
@@ -2411,6 +2439,57 @@ namespace ovl
 		// Do not reuse handles: saved/stale handles must not address a new object.
 	}
 
+	bool Renderer::SetInstanceIntent(const std::string& owner, std::int32_t handle, const std::string& key, bool value)
+	{
+		std::scoped_lock lock(_mutex);
+		auto* instance = FindInstance(owner, handle);
+		if (!instance) return false;
+		// Built-in keys are framework policy, declared keys are mod policy.
+		if (key == "hidden") {
+			if (instance->intentHidden == value) return true;
+			instance->intentHidden = value;
+			REX::INFO("intent {}.{} hidden={}", owner, handle, value);
+			return true;
+		}
+		if (key == "worn") {
+			instance->wornSatisfied = value;
+			return true;
+		}
+		const auto declared = instance->definition.intentKeys.find(key);
+		if (declared == instance->definition.intentKeys.end() || declared->second.type != IntentKey::Type::Boolean)
+			return false;
+		instance->intents[key] = value ? 1.0f : 0.0f;
+		return true;
+	}
+
+	bool Renderer::SetInstanceNumber(const std::string& owner, std::int32_t handle, const std::string& key, float value)
+	{
+		if (!std::isfinite(value)) return false;
+		std::scoped_lock lock(_mutex);
+		auto* instance = FindInstance(owner, handle);
+		if (!instance) return false;
+		const auto declared = instance->definition.intentKeys.find(key);
+		if (declared == instance->definition.intentKeys.end() || declared->second.type != IntentKey::Type::Number)
+			return false;
+		if (value < declared->second.minimum || value > declared->second.maximum) {
+			REX::WARN("intent {}.{} = {} outside declared range {}..{}", owner, handle, value,
+				declared->second.minimum, declared->second.maximum);
+			return false;
+		}
+		instance->intents[key] = value;
+		return true;
+	}
+
+	bool Renderer::ClearInstanceIntent(const std::string& owner, std::int32_t handle, const std::string& key)
+	{
+		std::scoped_lock lock(_mutex);
+		auto* instance = FindInstance(owner, handle);
+		if (!instance) return false;
+		if (key == "hidden") { instance->intentHidden = false; return true; }
+		if (key == "worn") { instance->wornSatisfied = true; return true; }
+		return instance->intents.erase(key) != 0;
+	}
+
 	bool Renderer::SetInstanceVisible(const std::string& owner, std::int32_t handle, bool value)
 	{
 		std::scoped_lock lock(_mutex);
@@ -2680,9 +2759,7 @@ namespace ovl
 		// Papyrus event/fade can catch up. Do not modify requested visibility.
 		const int camera=GetEngineCameraState();
 		for(auto& overlay:_overlays) {
-			const auto& policy=overlay.definition.when;
-			overlay.cameraVisibility.Observe(CameraPolicyAllows(policy.firstPerson,policy.thirdPerson,camera),
-				policy.firstPerson && policy.thirdPerson);
+			overlay.cameraVisibility.Observe(InstanceAllows(overlay), Unrestricted(overlay));
 		}
 		static int loggedCamera=-2;static double nextCameraLog{};
 		const double now=MonotonicSeconds();

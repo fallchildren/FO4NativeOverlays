@@ -28,7 +28,7 @@ PSC_HEADERS ?= $(ROOT)/scripts/Source
 PSC_FLAGS ?= $(BUILD)/native-api.flg
 PSC := scripts/Source/NativeOverlays.psc
 PEX := $(BUILD)/scripts/NativeOverlays.pex
-TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry shader_worker shader_cache nightvision_glow blood_probe
+TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry shader_worker shader_cache nightvision_glow blood_probe trigger
 SHADER_CHECK_ARGS ?= --compile-only
 HOST_TESTS := $(addprefix $(BUILD)/test_,$(TESTS))
 HOST_FLAGS := -std=c++20 -pthread -Wall -Wextra -O1
@@ -114,6 +114,10 @@ test: check-native-api check-docs check-licenses $(HOST_TESTS)
 $(BUILD)/test_logic: tests/test_logic.cpp native/src/Json.cpp native/src/Overlay.cpp $(HEADERS) tests/fixtures/motion-groups.json
 	@mkdir -p $(BUILD)
 	$(CXX) $(HOST_FLAGS) -o $@ tests/test_logic.cpp native/src/Json.cpp native/src/Overlay.cpp
+
+$(BUILD)/test_trigger: tests/test_trigger.cpp native/src/Json.cpp native/src/Overlay.cpp $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(HOST_FLAGS) -o $@ tests/test_trigger.cpp native/src/Json.cpp native/src/Overlay.cpp
 
 $(BUILD)/test_nightvision_glow: tests/test_nightvision_glow.cpp native/src/Json.cpp native/src/Overlay.cpp $(HEADERS)
 	@mkdir -p $(BUILD)

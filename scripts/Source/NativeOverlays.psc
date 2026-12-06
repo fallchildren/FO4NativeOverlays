@@ -1,4 +1,4 @@
-; NativeOverlays: owned-instance public contract (28 functions).
+; NativeOverlays: owned-instance public contract (31 functions).
 ; Requires F4SE. Before ANY call here, check F4SE.GetPluginVersion("NativeOverlays"):
 ; compatible baseline is packed 1.0.0.0 = 16777216; reject missing/older DLLs.
 ; See docs/api.md and docs/integration.md.
@@ -19,6 +19,16 @@ bool Function SetInstanceVisible(string asOwner, int aiHandle, bool abVisible) g
 ; Real-time 0..1 opacity; nonpositive duration snaps. Same target does not restart.
 ; Does not release or change visibility. Fade out before releasing if desired.
 bool Function FadeInstanceOpacity(string asOwner, int aiHandle, float afTarget, float afSeconds) global native
+
+; Declarative gating (3.0). The definition decides what is allowed; scripts only
+; report state. An undeclared key, a wrong type or an out-of-range value returns
+; false and changes nothing, so a typo can never silently pass.
+; Keys "hidden" and "worn" are built in and never need declaring.
+; "hidden" is a veto: it can hide an overlay, never force one visible.
+; Intents are volatile: cleared on load and on release.
+bool Function SetInstanceIntent(string asOwner, int aiHandle, string asKey, bool abValue) global native
+bool Function SetInstanceNumber(string asOwner, int aiHandle, string asKey, float afValue) global native
+bool Function ClearInstanceIntent(string asOwner, int aiHandle, string asKey) global native
 
 ; Both permissions default off. Breath needs a breath-eligible layer; disabling
 ; stops production and lets film dissipate. Rain uses native weather/cover input.

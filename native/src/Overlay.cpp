@@ -371,6 +371,42 @@ namespace ovl
 		}
 	}
 
+	// Folds the root `features` block into the layers that implement each feature.
+	// Only declared blocks participate, so definitions that still carry per-layer
+	// blocks keep their exact behaviour during migration.
+	void ApplyFeatures(const Features& features, std::vector<Layer>& layers)
+	{
+		if(!features.declared)return;
+		for(auto& layer:layers) {
+			if(layer.glass.enabled) {
+				if(!features.rain)layer.glass.rainStrength=0.f;
+				else {
+					layer.glass.rainStrength*=features.rainStrength;
+					layer.glass.dropletsMap=FrameworkAsset(features.rainDroplets,kDefaultRainDroplets);
+					layer.glass.rivuletsMap=FrameworkAsset(features.rainRivulets,kDefaultRainRivulets);
+				}
+			}
+			if(layer.breath) {
+				if(!features.breathing)layer.breath=false;
+				else {
+					layer.breathMaxOpacity=features.breathMaxOpacity;
+					if(!features.breathFilm.empty()&&features.breathFilm!="@default")layer.texture=features.breathFilm;
+				}
+			}
+			if(layer.blood.enabled) {
+				if(!features.blood)layer.blood.enabled=false;
+				else {
+					layer.texture=FrameworkAsset(features.bloodStamps,kDefaultBloodStamps);
+					if(layer.blood.flow)layer.blood.flowMask=FrameworkAsset(features.bloodWet,kDefaultBloodWet);
+				}
+			}
+			if(layer.nightVisionGlow.strength>0.f && !features.nightVision) {
+				layer.nightVisionGlow.strength=0.f;
+				layer.nightVisionHalation.strength=0.f;
+			}
+		}
+	}
+
 	bool ParseOverlay(const std::string& text, OverlayDefinition& out, std::string& error)
 	{
 		error.clear();
@@ -412,6 +448,117 @@ namespace ovl
 			out.when.firstPerson = when->GetBool("firstPerson", true);
 			out.when.thirdPerson = when->GetBool("thirdPerson", false);
 
+		}
+
+		// Declarative gating. `trigger` supersedes the legacy firstPerson/
+		// thirdPerson pair; both spellings write the same compiled predicate so
+		// existing definitions keep working during migration.
+		if (const auto* trigger = root.Find("trigger")) {
+			if(!trigger->IsObject())return ctx.Fail("trigger must be an object");
+			if(!BooleanFields(*trigger,{"autoStart"},ctx))return false;
+			std::vector<std::string> showWhen, hideWhen;
+			if(!StringArray(*trigger,"showWhen",showWhen,ctx) || !StringArray(*trigger,"hideWhen",hideWhen,ctx))return false;
+			std::string triggerError;
+			auto compiled = CompileTrigger(showWhen, hideWhen, triggerError);
+			if(!triggerError.empty())return ctx.Fail(triggerError);
+			compiled.autoStart = trigger->GetBool("autoStart", false);
+			if(const auto* fade = trigger->Find("fade")) {
+				if(!fade->IsObject() || !NumericFields(*fade,{"in","out"},ctx))return ctx.Fail("trigger.fade requires numeric in and out");
+				compiled.fadeIn = fade->GetFloat("in", 0.0f);
+				compiled.fadeOut = fade->GetFloat("out", 0.0f);
+				if(!std::isfinite(compiled.fadeIn) || !std::isfinite(compiled.fadeOut) ||
+					compiled.fadeIn < 0.f || compiled.fadeOut < 0.f || compiled.fadeIn > 5.f || compiled.fadeOut > 5.f)
+					return ctx.Fail("trigger.fade seconds must be finite within 0..5");
+			}
+			if(const auto* worn = trigger->Find("worn")) {
+				if(!worn->IsObject())return ctx.Fail("trigger.worn must be an object");
+				compiled.usesWorn = true;
+				if(const auto* slots = worn->Find("slots")) {
+					if(!slots->IsArray() || slots->AsArray().empty() || slots->AsArray().size() > 32)
+						return ctx.Fail("trigger.worn.slots must be a non-empty array of at most 32 slots");
+					for(const auto& slot : slots->AsArray()) {
+						if(!slot.IsNumber() || slot.AsDouble() < 0 || slot.AsDouble() > 63 ||
+							slot.AsDouble() != std::floor(slot.AsDouble()))
+							return ctx.Fail("trigger.worn.slots entries must be integers within 0..63");
+						out.when.wornSlots.push_back(static_cast<unsigned>(slot.AsDouble()));
+					}
+				}
+				if(!StringArray(*worn,"forms",out.when.wornForms,ctx))return false;
+				if(const auto* keyword = worn->Find("keyword")) {
+					if(!keyword->IsString() || !SafeText(keyword->AsString(),256))return ctx.Fail("trigger.worn.keyword must be a bounded string");
+					out.when.wornKeyword = keyword->AsString();
+				}
+				if(out.when.wornSlots.empty() && out.when.wornForms.empty() && out.when.wornKeyword.empty())
+					return ctx.Fail("trigger.worn requires slots, forms or keyword");
+			}
+			out.when.hasTrigger = true;
+			out.when.trigger = compiled;
+			// Mirror into the legacy flags so existing render paths keep their meaning.
+			out.when.firstPerson = (compiled.showCamera & 1u) != 0;
+			out.when.thirdPerson = (compiled.showCamera & 2u) != 0;
+		}
+
+		// Feature enablement. Content is framework-owned unless overridden; the
+		// per-layer blocks remain accepted and are folded in below.
+		if (const auto* features = root.Find("features")) {
+			if(!features->IsObject())return ctx.Fail("features must be an object");
+			out.features.declared = true;
+			struct Flag { const char* key; bool* target; };
+			for(const auto flag : { Flag{"rain",&out.features.rain}, Flag{"breathing",&out.features.breathing},
+				Flag{"blood",&out.features.blood}, Flag{"nightVision",&out.features.nightVision} }) {
+				if(const auto* node = features->Find(flag.key)) {
+					if(!node->IsObject())return ctx.Fail(std::string("features.")+flag.key+" must be an object");
+					if(!BooleanFields(*node,{"enabled"},ctx))return false;
+					*flag.target = node->GetBool("enabled", true);
+				}
+			}
+			if(const auto* rain = features->Find("rain")) {
+				if(!NumericFields(*rain,{"strength"},ctx))return false;
+				out.features.rainStrength = rain->GetFloat("strength", 1.0f);
+				if(!std::isfinite(out.features.rainStrength) || out.features.rainStrength < 0.f || out.features.rainStrength > 4.f)
+					return ctx.Fail("features.rain.strength must be finite within 0..4");
+				out.features.rainDroplets = rain->GetString("droplets");
+				out.features.rainRivulets = rain->GetString("rivulets");
+			}
+			if(const auto* breathing = features->Find("breathing")) {
+				if(!NumericFields(*breathing,{"maxOpacity"},ctx))return false;
+				out.features.breathMaxOpacity = breathing->GetFloat("maxOpacity", 0.12f);
+				if(!std::isfinite(out.features.breathMaxOpacity) || out.features.breathMaxOpacity < 0.f || out.features.breathMaxOpacity > 1.f)
+					return ctx.Fail("features.breathing.maxOpacity must be finite within 0..1");
+				out.features.breathFilm = breathing->GetString("film");
+			}
+			if(const auto* blood = features->Find("blood")) {
+				if(!NumericFields(*blood,{"maxOpacity","threshold","flow"},ctx))return false;
+				out.features.bloodStamps = blood->GetString("stamps");
+				out.features.bloodWet = blood->GetString("wet");
+			}
+		}
+
+		if (const auto* keys = root.Find("intentKeys")) {
+			if(!keys->IsObject() || keys->AsObject().size() > 32)return ctx.Fail("intentKeys must be an object of at most 32 declared keys");
+			for(const auto& [key, node] : keys->AsObject()) {
+				if(key.empty() || !SafeText(key,64))return ctx.Fail("intentKeys names must be bounded, printable strings");
+				if(!node.IsObject())return ctx.Fail("intentKeys." + key + " must be an object");
+				IntentKey intent;
+				const auto* type = node.Find("type");
+				if(!type || !type->IsString())return ctx.Fail("intentKeys." + key + " requires a type of bool or number");
+				if(type->AsString()=="bool")intent.type=IntentKey::Type::Boolean;
+				else if(type->AsString()=="number")intent.type=IntentKey::Type::Number;
+				else return ctx.Fail("intentKeys." + key + " type must be bool or number");
+				if(const auto* range = node.Find("range")) {
+					if(!range->IsArray() || range->AsArray().size()!=2 || !range->AsArray()[0].IsNumber() || !range->AsArray()[1].IsNumber())
+						return ctx.Fail("intentKeys." + key + " range must be two numbers");
+					intent.minimum = range->AsArray()[0].AsFloat();
+					intent.maximum = range->AsArray()[1].AsFloat();
+					if(!std::isfinite(intent.minimum) || !std::isfinite(intent.maximum) || intent.minimum >= intent.maximum)
+						return ctx.Fail("intentKeys." + key + " range must be finite and increasing");
+				}
+				if(const auto* force = node.Find("mayForceShow")) {
+					if(!force->IsBool())return ctx.Fail("intentKeys." + key + " mayForceShow must be boolean");
+					intent.mayForceShow = force->AsBool();
+				}
+				out.intentKeys[key] = intent;
+			}
 		}
 
 		if (const auto* projection = root.Find("projection")) {
@@ -519,6 +666,8 @@ namespace ovl
 		for(const auto& layer:out.layers)
 			if(layer.nightVisionGlow.strength>0.f && !out.layers.front().glass.enabled)
 				return ctx.Fail("nightVisionGlow requires this definition's first layer to be glass");
+
+		ApplyFeatures(out.features, out.layers);
 		return true;
 	}
 }

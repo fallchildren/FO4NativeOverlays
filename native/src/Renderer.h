@@ -80,6 +80,11 @@ namespace ovl
 		CameraVisibilityTransition cameraVisibility;
 		BloodAppearance bloodAppearance;
 		float params[4]{ 1, 1, 1, 0 };
+		// Declarative gating state. Intents are volatile: cleared on load and on
+		// release, and they can only veto or scale what the definition allows.
+		bool wornSatisfied{ true };
+		bool intentHidden{};
+		std::unordered_map<std::string, float> intents;
 		std::vector<RenderLayer> layers;
 		bool active{ false }; // has a committed complete set; kept true during reload
 		ViewMotion motion;
@@ -148,6 +153,11 @@ namespace ovl
 		void ResetInstances();
 		void ResetSession();
 		bool SetInstanceVisible(const std::string& owner, std::int32_t handle, bool value);
+		// Declarative intent surface (3.0). Validation lives here so a typo can
+		// never silently do nothing; unknown keys are refused, not ignored.
+		bool SetInstanceIntent(const std::string& owner, std::int32_t handle, const std::string& key, bool value);
+		bool SetInstanceNumber(const std::string& owner, std::int32_t handle, const std::string& key, float value);
+		bool ClearInstanceIntent(const std::string& owner, std::int32_t handle, const std::string& key);
 		bool FadeInstanceOpacity(const std::string& owner, std::int32_t handle, float target, float seconds);
 		bool SetInstanceParam(const std::string& owner, std::int32_t handle, int slot, float value);
 		bool SetInstanceBreathEnabled(const std::string& owner, std::int32_t handle, bool enabled);

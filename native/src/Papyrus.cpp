@@ -18,6 +18,17 @@ namespace
 	{ return R()->ReleaseInstance(owner, handle); }
 	bool SetInstanceVisible(std::monostate, std::string owner, std::int32_t handle, bool visible)
 	{ return R()->SetInstanceVisible(owner, handle, visible); }
+
+	// Declarative intents (3.0). Return values are policy results: false means the
+	// definition did not declare the key, or the value was refused.
+	bool SetInstanceIntent(std::monostate, std::string owner, std::int32_t handle, std::string key, bool value)
+	{ return R()->SetInstanceIntent(owner, handle, key, value); }
+
+	bool SetInstanceNumber(std::monostate, std::string owner, std::int32_t handle, std::string key, float value)
+	{ return R()->SetInstanceNumber(owner, handle, key, value); }
+
+	bool ClearInstanceIntent(std::monostate, std::string owner, std::int32_t handle, std::string key)
+	{ return R()->ClearInstanceIntent(owner, handle, key); }
 	bool FadeInstanceOpacity(std::monostate, std::string owner, std::int32_t handle, float target, float seconds)
 	{ return R()->FadeInstanceOpacity(owner, handle, target, seconds); }
 	bool SetInstanceBreathEnabled(std::monostate, std::string owner, std::int32_t handle, bool enabled)
@@ -77,6 +88,9 @@ namespace ovl::papyrus
 		a_vm->BindNativeMethod(kScript, "CreateInstance", CreateInstance);
 		a_vm->BindNativeMethod(kScript, "ReleaseInstance", ReleaseInstance);
 		a_vm->BindNativeMethod(kScript, "SetInstanceVisible", SetInstanceVisible);
+		a_vm->BindNativeMethod(kScript, "SetInstanceIntent", SetInstanceIntent);
+		a_vm->BindNativeMethod(kScript, "SetInstanceNumber", SetInstanceNumber);
+		a_vm->BindNativeMethod(kScript, "ClearInstanceIntent", ClearInstanceIntent);
 		a_vm->BindNativeMethod(kScript, "FadeInstanceOpacity", FadeInstanceOpacity);
 		a_vm->BindNativeMethod(kScript, "SetInstanceBreathEnabled", SetInstanceBreathEnabled);
 		a_vm->BindNativeMethod(kScript, "SetInstanceRainEnabled", SetInstanceRainEnabled);
@@ -101,7 +115,7 @@ namespace ovl::papyrus
 		a_vm->BindNativeMethod(kScript, "ReloadTextures", ReloadTextures);
 		a_vm->BindNativeMethod(kScript, "SetProfilingEnabled", SetProfilingEnabled);
 		a_vm->BindNativeMethod(kScript, "GetProfilingStats", GetProfilingStats);
-		REX::INFO("Papyrus: bound 28 native functions on '{}'", kScript);
+		REX::INFO("Papyrus: bound 31 native functions on '{}'", kScript);
 		return true;
 	}
 }

@@ -13,6 +13,7 @@
 #include "EnvironmentLight.h"
 #include "DirectionalVisibility.h"
 #include "NightVisionGlow.h"
+#include "Trigger.h"
 
 namespace ovl
 {
@@ -132,7 +133,47 @@ namespace ovl
 		bool firstPerson{ true };
 		bool thirdPerson{ false };
 		std::vector<std::string> hideIn;   // menu names, e.g. "pipboy"
+
+		// Declarative gating (3.0). When `hasTrigger` is set the trigger replaces
+		// the legacy firstPerson/thirdPerson pair and is evaluated every frame
+		// against engine state; the script API can only veto or scale it.
+		bool hasTrigger{};
+		Trigger trigger;
+
+		// Equipped-item predicate. Empty means "no wearable", which is what a HUD
+		// overlay wants; a helmet declares its slot or form.
+		std::vector<unsigned> wornSlots;
+		std::vector<std::string> wornForms;   // "Plugin.esp|0x00081A"
+		std::string wornKeyword;
 	};
+
+	// Feature enablement and content overrides. Content is framework-owned unless
+	// a definition overrides the path; "@default" asks for the framework copy.
+	struct Features
+	{
+		bool declared{};   // false: no `features` block, leave per-layer blocks alone
+		bool rain{}, breathing{}, blood{}, nightVision{};
+		float rainStrength{ 1.0f };
+		float breathMaxOpacity{ 0.12f };
+		std::string rainDroplets, rainRivulets;   // empty = framework default
+		std::string breathFilm;
+		std::string bloodStamps, bloodWet;
+	};
+
+	// Framework-owned defaults. A definition asks for these with "@default" and
+	// receives the framework's current artwork on every load, including after a
+	// framework update, without copying files into its own folder.
+	inline constexpr const char* kDefaultRainDroplets = "Data/NativeOverlays/_framework/rain/droplets.dds";
+	inline constexpr const char* kDefaultRainRivulets = "Data/NativeOverlays/_framework/rain/rivulets.dds";
+	inline constexpr const char* kDefaultBreathFilm = "Data/NativeOverlays/_framework/breathing/film.dds";
+	inline constexpr const char* kDefaultBloodStamps = "Data/NativeOverlays/_framework/blood/stamps.dds";
+	inline constexpr const char* kDefaultBloodWet = "Data/NativeOverlays/_framework/blood/wet.dds";
+
+	// Empty and the "@default" marker both mean "framework artwork".
+	inline std::string FrameworkAsset(const std::string& requested, const char* fallback)
+	{
+		return requested.empty() || requested == "@default" ? std::string(fallback) : requested;
+	}
 
 	struct OverlayDefinition
 	{
@@ -141,6 +182,8 @@ namespace ovl
 		std::string name;
 		Match match;
 		When when;
+		Features features;
+		std::map<std::string, IntentKey> intentKeys;
 		std::vector<Layer> layers;
 		Motion motion;
 		InteriorLighting interiorLighting;
