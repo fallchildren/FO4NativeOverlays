@@ -40,7 +40,7 @@ For this plugin the layout is `(major << 24) | (minor << 16) | (patch << 4) | bu
 
 ```papyrus
 Int installed = F4SE.GetPluginVersion("NativeOverlays")
-If installed < 33554432 || installed >= 50331648
+If installed < 33554432 || installed >= 67108864
     Debug.Trace("[ExampleMod] NativeOverlays missing or incompatible; skip overlays")
     Return
 EndIf
