@@ -34,10 +34,10 @@ def metadata_dll(version='0.2.0'):
 
 
 def payloads():
-    result = {name: ('payload:' + name).encode() for name in FILES}
+    result = {name: ('payload:' + source).encode() for name, source in FILES.items()}
     result['Data/F4SE/Plugins/NativeOverlays.dll'] = metadata_dll()
     result['Data/F4SE/Plugins/NativeOverlays/settings.json'] = json.dumps(dict(
-        schemaVersion=1, engineLighting=True, nightVision=True, diagnostics=False,
+        schemaVersion=1, engineLighting=True, diagnostics=False,
         bloodProbe=False, residentBudgetMiB=256, lightingReadCache=True)).encode()
     result[NOTICE] = ("NativeOverlays 0.2.0 - licences\n" + SOURCE + '\n').encode()
     return result
@@ -96,7 +96,7 @@ class ReleaseTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(expected[NOTICE])
         (root / 'native/build/version.h').write_text('#define NO_VERSION_STRING "0.2.0"\n')
         hashes = {Path(name).name: hashlib.sha256(data).hexdigest()
-                  for name, data in expected.items() if name.endswith('.dds')}
+                  for name, data in expected.items() if '/glass-fx/' in name and name.endswith('.dds')}
         (root / 'config/release-inputs.json').write_text(json.dumps({'rainMaps': hashes}))
         return expected
 

@@ -11,7 +11,10 @@ class MaterialScene {
 public:
     void Reset() noexcept;
     void Invalidate() noexcept {valid=false;status="not-requested";}
-    bool Capture(ID3D11Device*,ID3D11DeviceContext*,ID3D11RenderTargetView*,std::size_t budget) noexcept;
+    // Optional top-left active extent excludes unrendered upscaler padding
+    // before mip generation. Zero/zero preserves full-target callers.
+    bool Capture(ID3D11Device*,ID3D11DeviceContext*,ID3D11RenderTargetView*,std::size_t budget,
+        unsigned activeWidth=0,unsigned activeHeight=0) noexcept;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
     unsigned width{},height{};

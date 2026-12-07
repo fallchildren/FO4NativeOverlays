@@ -33,11 +33,11 @@ applied to dirt, condensation, cracks or every layer owned by another mod.
 
 ## Where the light comes from
 
-After a successful automatic NV world pass, but **before drawing helmet artwork**,
-the renderer samples the private scene through the owner's actual glass geometry
-and aperture alpha. It uses the same NV grading, including the first-frame raw
-bootstrap rule. Linear emission is gently intensity-compressed, then structural
-normal-layer coverage removes world pixels hidden behind that owner's artwork.
+After Fallout grades the world, but **before drawing helmet artwork**, the
+renderer copies the active RGBA8 scene and decodes it once to linear light.
+It samples through the owner's glass geometry and aperture alpha. Linear
+emission is gently intensity-compressed; structural normal-layer coverage
+removes world pixels hidden behind that owner's artwork.
 
 A small 128x64 RGBA16F mipmapped field reduces this masked energy to two broad
 left/right regional measurements. Its representative emitter positions follow
@@ -52,7 +52,11 @@ expansion. This is not a finite-area shadow solution. NV emission does not pass 
 gate: it is modeled as already inside the helmet. Material channels, authored
 reflection cubemap and alpha coverage are unchanged.
 
-## Optical halation spilling over the inner rim
+If the stock output path cannot be validated, the visor keeps its ordinary draw
+point. If capture or extraction fails, the frame draws without NV glow; it
+never reuses a previous frame's source. No engine NV contribution is suppressed.
+
+## Historical optical-halation study (not active in stock NV)
 
 A separate optional object belongs on the glass aperture, not the structural
 material receivers:
@@ -113,7 +117,8 @@ fields are invalidated each frame; hiding/resetting/replacing an owner cannot
 reuse an old valid frame. Allocation failures are backoff-limited. Device reset
 releases fields; budget pressure can evict them without breaking normal NV or
 artwork. Pipeline save/restore covers the extra PS b3 and t5 slots. Existing Quad
-272-byte and NV 64-byte layouts remain unchanged; glow uses its own 64-byte CB.
+272-byte Quad prefix and NV 64-byte layout remain unchanged; scene visibility
+appends 16 bytes to Quad, while glow uses its own 64-byte CB.
 
 The material-illumination path has **no temporal history**. Optional optical
 halation is the separate spatial filter described above. Both use coarse scene samples; very small moving highlights may need improved
@@ -143,7 +148,7 @@ Missing `nvGlow` retains definition opt-ins. The source-only image must match
 off before tuning illumination. Mode changes log evaluated NV parameters and
 receiver field/b3/t5 binding status; they do not read pixels back. Extraction now
 uses scoped pipeline-state preservation rather than partial manual rebinding.
-These controls do not change the world-NV grading or automatic replacement mode.
+These controls never change Fallout's stock world grading.
 
 `ACCEPT_MS_LICENSE=1 make check-nv-glow` runs focused synthetic GPU checks for
 source tint/brightness, masking, normal response, zero/off behavior, coverage,

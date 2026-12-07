@@ -22,7 +22,7 @@ int main() {
     check(ovl::DirectionalVisibilityROIValid(dv.roi),"ordered finite geometry ROI valid");
     ovl::ConfigureDirectionalVisibility(q,dv);
     check(q.params[3]==7 && q.keyDirection[3]==.28f && q.fillColor[3]==.13f,"geometry flag and source UV ROI occupy unused material fields");
-    check(q.scene[2]==old.scene[2] && q.wet[3]==old.wet[3] && sizeof(q)==272,"scene/view and Quad272 survive geometry packing");
+    check(q.scene[2]==old.scene[2] && q.wet[3]==old.wet[3] && sizeof(q)==288,"scene/view and Quad288 survive geometry packing");
     for(int type=0;type<3;++type){q=old;if(type==0)q.surface[0]=0;if(type==1)q.surface[3]=0;if(type==2)q.glass[0]=1;auto before=q;ovl::ConfigureDirectionalVisibility(q,dv);check(std::memcmp(&before,&q,sizeof(q))==0,"geometry never repurposes unlit/missing material/glass fields");}
     check(ovl::DirectionalAtlasBindingValid(false,false)&&ovl::DirectionalAtlasBindingValid(true,true)&&!ovl::DirectionalAtlasBindingValid(false,true)&&!ovl::DirectionalAtlasBindingValid(true,false),"tagged and ordinary material bindings cannot be confused");
     std::vector<std::uint8_t> header(148);auto put=[&](size_t at,unsigned value){std::memcpy(header.data()+at,&value,4);};

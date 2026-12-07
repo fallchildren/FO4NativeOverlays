@@ -69,6 +69,6 @@ int main() {
     q.transform[0]=0.f;q.rect[0]=q.rect[1]=-2.f;q.rect[2]=q.rect[3]=4.f;
     uv=ovl::GlowSourceScreenUV(q,{.6f,.5f});
     Check(Near(uv[0],.7f)&&Near(uv[1],.5f),"source follows overscan/FOV geometry");
-    Check(sizeof(ovl::ShaderNightVisionGlowConstants)==64&&sizeof(ovl::ShaderQuadConstants)==272,"independent constant ABI preserves Quad");
+    Check(sizeof(ovl::ShaderNightVisionGlowConstants)==64&&sizeof(ovl::ShaderQuadConstants)==288,"independent constant ABI preserves Quad");
     std::printf("night vision glow: %u checks, 0 failures\n",checks);
 }

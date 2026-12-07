@@ -6,7 +6,6 @@ The runtime includes `Data/F4SE/Plugins/NativeOverlays/settings.json`:
 {
   "schemaVersion": 1,
   "engineLighting": true,
-  "nightVision": true,
   "diagnostics": false,
   "bloodProbe": false,
   "residentBudgetMiB": 256,
@@ -27,7 +26,6 @@ budget/read-cache values fall back to their defaults, not partial invalid input.
 | Setting | Meaning |
 | --- | --- |
 | `engineLighting` | Permit engine ambient/sun/local-light capture; instance permissions and explicit authored/script light overrides still apply. |
-| `nightVision` | Permit automatic capture/replacement of supported NV contributions. Existing gameplay scripts still activate their effects; there is no NV Papyrus permission API. |
 | `diagnostics` | Extra bounded NV/source/lighting/weather logs. Does not activate NV or engine lighting. Startup/resource/session events and warnings/errors still log when false. |
 | `bloodProbe` | Rate-limited diagnostics for the player `TESHitEvent` blood source: event/filter counts and active mark count. Does not scan scene trees, temp-effect containers or retain engine objects. Never creates/edits engine decals or saves marks. Off by default; useful for validating the physical-hit approximation, not proof of native screen-splatter equivalence. |
 

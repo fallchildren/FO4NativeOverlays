@@ -769,7 +769,9 @@ int main()
 		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"lens.dds","glass":{},"normalMap":"n.dds"}]})",d,error),"glass cannot overwrite physical material layer");
 		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"lens.dds","glass":{},"blend":"additive"}]})",d,error),"glass rejects additive blend");
 		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"art.dds"},{"texture":"lens.dds","glass":{}}]})",d,error),"glass composite must precede wear and opaque helmet");
-		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"lens.dds","glass":{"tintStrength":2,"refractionPixels":99}}]})",d,error) && d.layers[0].glass.refractionPixels==8 && d.layers[0].glass.tintStrength==1,"glass strength/refraction clamped");
+		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"lens.dds","glass":{"tintStrength":2,"refractionPixels":99}}]})",d,error) && d.layers[0].glass.refractionPixels==8 && d.layers[0].glass.tintStrength==1 && !d.layers[0].glass.neutralTintDuringNightVision,"glass strength/refraction clamped; NV tint opt-in defaults off");
+		Check(ovl::ParseOverlay(R"({"layers":[{"texture":"lens.dds","glass":{"neutralTintDuringNightVision":true}}]})",d,error) && d.layers[0].glass.neutralTintDuringNightVision,"glass NV neutral tint opt-in");
+		Check(!ovl::ParseOverlay(R"({"layers":[{"texture":"lens.dds","glass":{"neutralTintDuringNightVision":1}}]})",d,error),"glass NV neutral tint must be boolean");
 	}
 	{
 		const float identity[3][3]{{1,0,0},{0,1,0},{0,0,1}};

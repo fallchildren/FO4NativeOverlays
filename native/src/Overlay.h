@@ -40,6 +40,7 @@ namespace ovl
 	{
 		bool enabled{};
 		float tintStrength{.22f}, rainStrength{1}, refractionPixels{3};
+		bool neutralTintDuringNightVision{};
 		// Authored Toadstorm data maps (linear RGBA): droplet R/G normal, B
 		// erosion phase, A height; rivulet R/G normal, B/A flow. Kept separate
 		// from material-map semantics so ordinary lighting layers stay unaffected.
@@ -91,6 +92,9 @@ namespace ovl
 		Blend blend{ Blend::Normal };
 		float opacity{ 1.0f };
 		bool lighting{ false };    // opt in to linear ambient-light modulation
+		bool sceneVisibility{ false }; // opt-in bounded scene-aware ordinary artwork
+		float sceneMinimumCoverage{ .25f }; // before contrast limiting; not final alpha floor
+		float sceneShadowAttenuation{}; // maximum additional attenuation in deep shadows
 		bool scriptTint{ false }; // Multiply RGB by Papyrus params 0..2.
 		bool oversized{ true };     // pad so motion never exposes an edge
 	};

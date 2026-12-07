@@ -121,14 +121,15 @@ and nothing else. Before the first report the overlay stays hidden.
 
 ## `features`
 
-Opt-in framework effect bundles. Omitted paths keep whatever the layer authored;
-`"@default"` means "the framework's current artwork for this effect".
+Opt-in framework effect bundles. Omitted paths keep the layer's authored art.
+This release provides `"@default"` rain maps. Use authored breath and blood
+textures: the release does not provide default breath film or blood atlases.
 
 ```json
 "features": {
   "rain":        { "enabled": true, "strength": 0.5, "droplets": "@default", "rivulets": "@default" },
   "breathing":   { "enabled": true, "maxOpacity": 0.08 },
-  "blood":       { "enabled": true, "stamps": "@default", "wet": "@default" },
+  "blood":       { "enabled": true },
   "nightVision": { "enabled": true }
 }
 ```
@@ -190,17 +191,13 @@ Explicit visibility/opacity still apply, and resources are not unloaded.
 published 2.0.0 DLL did not enforce these camera fields natively. See
 [instances](instances.md) and the [integration guide](integration.md).
 
-## `nightVisionTone` (development extension)
+## Stock NV visor composition
 
-Optional root string: `"legacy"` (default) or `"reference"`. A ready, visible
-aperture owner selecting `reference` requests the approved static world-NV tone
-profile during successful automatic replacement. It needs no developer control
-file. Omitting it preserves legacy behaviour for other overlays. This does not
-retune illumination, eye-adaptation timing or the game fallback.
-
-The developer-only `nvReferenceTone` boolean, if explicitly present and scoped
-to the owner, overrides the preset for A/B tests. Missing/invalid controls leave
-the preset authoritative. The extension requires a matching post-2.0.0 build.
+On the visor's glass layer, `"neutralTintDuringNightVision": true` makes the
+instance eligible for the validated stock-NV draw point. Its material layers
+may request `nightVisionGlow` independently. See [stock NV](night-vision.md).
+The old `nightVisionTone` string is accepted for definition compatibility but
+no longer affects rendering.
 
 ## `layers`
 

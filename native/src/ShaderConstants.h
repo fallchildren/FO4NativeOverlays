@@ -11,8 +11,9 @@ struct ShaderQuadConstants {
   float keyDirection[4], fillDirection[4];
   float keyColor[4], fillColor[4], interiorAmbient[4];
   float glass[4], scene[4], wet[4];
+  float sceneVisibility[4]; // x=0 disabled or 1+minimumCoverage; encoding (0 absent/1 sRGB/2 linear), inverse extent
 };
-static_assert(sizeof(ShaderQuadConstants) == 272);
+static_assert(sizeof(ShaderQuadConstants) == 288);
 
 // PS b2. Absent/zeroed means "no night-vision grading", so an unbound buffer is
 // a no-op and the accepted composite path stays bit-identical.

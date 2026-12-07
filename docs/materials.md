@@ -68,3 +68,5 @@ when relevant inputs change, rather than repeatedly compiling a failed source.
 
 The optional developer material controls are documented in
 [material diagnostics](material-diagnostics.md).
+Ordinary dirt/scratch artwork can separately opt into the experimental
+[scene-visibility response](scene-visibility.md); normal-lit materials cannot.

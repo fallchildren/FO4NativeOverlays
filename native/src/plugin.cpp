@@ -45,8 +45,7 @@ namespace
 				}
 
 				try {
-					const auto settings=ovl::GetRuntimeSettings();
-					if(settings.nightVision || settings.diagnostics) ovl::InstallNightVisionEvaluationProbe();
+					ovl::InstallNightVisionEvaluationProbe();
 				} catch (...) {
 					ovl::ResetNightVisionEvaluationProbe(false);
 					REX::WARN("NV hook setup failed; original NV retained");
@@ -127,7 +126,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 	if(!ovl::LoadRuntimeSettings(ovl::kSettingsPath,settingsError))
 		REX::WARN("settings rejected: {}; authored lighting/original NV retained",settingsError);
 	const auto settings=ovl::GetRuntimeSettings();
-	REX::INFO("settings: engineLighting={} nightVision={} diagnostics={} (startup only)",settings.engineLighting,settings.nightVision,settings.diagnostics);
+	REX::INFO("settings: engineLighting={} diagnostics={} (startup only; stock NV)",settings.engineLighting,settings.diagnostics);
 	REX::INFO("NativeOverlays " NO_VERSION_STRING " loaded");
 	REX::INFO("runtime features: smoothed gait / async DDS / atomic resource sets / session invalidation");
 	REX::INFO("glass features: lens transmission / pre-HUD scene refraction / Toadstorm droplet/rivulet refraction / weather rain / script exposure");

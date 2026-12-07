@@ -228,7 +228,6 @@ void EvaluateHook(void* source,float age,float strength,void* target) {
 }
 void AccumulateHook(void* manager,const float* mult,const float* add,const float* mod,float strength) {
 	const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress());
-	bool withhold=false;
 	if(enabled.load(std::memory_order_acquire)) {
 		++merges;
 		if(context && context->recognized) {
@@ -246,21 +245,12 @@ void AccumulateHook(void* manager,const float* mult,const float* add,const float
 					replacementDrawnUntil.store(0,std::memory_order_release);
 					if(lock.owns_lock()) liveSamples[sample.sourceSlot]={};
 				} else {
-					withhold=replacementRequested.load() && !liveFault.load() &&
-						drawn.generation==sample.generation && drawn.sourceSlot==sample.sourceSlot &&
-						drawn.formID==sample.formID && drawn.threadID==sample.threadID &&
-						drawn.accumulator==sample.accumulator &&
-						std::uint32_t(sample.mergeFrame-drawn.frame)<=2 &&
-						sample.timestamp>=drawn.timestamp && sample.timestamp<=replacementDrawnUntil.load();
-					sample.suppressed=withhold;
 					Publish(sample);
 				}
 			} else ++callerMismatch;
 		}
 	}
-	if(withhold) { ++suppressed;return; }
-	// Unknown/additional sources, invalid payloads and expired/revoked proofs
-	// always retain the engine's original contribution, exactly once.
+	// Observation only: the engine always merges its original contribution.
 	originalAccumulate(manager,mult,add,mod,strength);
 }
 std::size_t Drain(NVEvalSample* out,std::size_t capacity) {
@@ -341,9 +331,8 @@ void InstallNightVisionEvaluationProbe() {
 	if(installationAttempted) return;
 	installationAttempted=true;
 	const auto settings=GetRuntimeSettings();
-	if(!settings.nightVision && !settings.diagnostics) {Log("disabled by settings; original NV retained");return;}
-	// Startup-only settings. Hooks remain process-lifetime pass-throughs on
-	// disabled sessions; live replacement never requires diagnostic controls.
+	// Observation is automatic when the source and runtime can be validated.
+	// The hooks never replace or suppress the engine's contributions.
 	if(!VerifyLayout()) { Log("startup rejected: .240 layout/binding fingerprints failed; no hooks installed");return; }
 	if(!LoadIdentities()) { Log("startup rejected: no usable source identities; no hooks installed");return; }
 	const auto init=MH_Initialize();
@@ -363,10 +352,9 @@ void InstallNightVisionEvaluationProbe() {
 		Log("hook enable failed; any installed hook is pass-through only");return;
 	}
 	installed.store(true,std::memory_order_release);
-	SetEnabled(settings.nightVision || settings.diagnostics);
-	SetNVReplacementRequested(settings.nightVision && enabled.load());
-	Log("installed source/accumulator hooks; sources="+std::to_string(identityCount)+
-		" replacement="+(settings.nightVision?"on":"off")+" diagnostics="+(settings.diagnostics?"on":"off"));
+	SetEnabled(true);
+	Log("installed stock NV observation hooks; sources="+std::to_string(identityCount)+
+		" diagnostics="+(settings.diagnostics?"on":"off"));
 }
 void TickNightVisionEvaluationProbe() {
 	if(!installed.load(std::memory_order_acquire)) return;
@@ -376,10 +364,7 @@ void TickNightVisionEvaluationProbe() {
 	const auto now=Now();
 	if(now>=nextControl.load()) {
 		nextControl=now+1;
-		const auto settings=GetRuntimeSettings();
-		SetEnabled(settings.nightVision || settings.diagnostics);
-		replacementMode.store(0);
-		SetNVReplacementRequested(settings.nightVision && enabled.load());
+		SetEnabled(true);
 	}
 	if(now>=nextBudget) {
 		nextBudget=now+1;

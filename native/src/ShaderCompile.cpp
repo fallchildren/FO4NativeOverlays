@@ -45,7 +45,7 @@ bool ValidCachedStage(const std::vector<std::uint8_t>& bytes,unsigned stage,cons
     if(stage==2 || stage==4)
         return SUCCEEDED(reflection->GetConstantBufferByName("NightVisionGlow")->GetDesc(&cb)) && cb.Size==64;
     if(source.find("#define NATIVE_OVERLAYS_GLASS_ABI 3")!=std::string::npos)
-        return SUCCEEDED(reflection->GetConstantBufferByName("Quad")->GetDesc(&cb)) && cb.Size==272;
+        return SUCCEEDED(reflection->GetConstantBufferByName("Quad")->GetDesc(&cb)) && cb.Size==((source.find("#define NATIVE_OVERLAYS_SCENE_VISIBILITY_ABI 1")!=std::string::npos || source.find("#define NATIVE_OVERLAYS_SCENE_VISIBILITY_ABI 2")!=std::string::npos || source.find("#define NATIVE_OVERLAYS_SCENE_VISIBILITY_ABI 3")!=std::string::npos) ? 288u : 272u);
     return true;
 }
 // Same basic-artwork fallback as the previous synchronous loader.

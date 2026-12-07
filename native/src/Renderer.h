@@ -31,6 +31,7 @@
 #include "ShaderWorker.h"
 #include "GpuProfiler.h"
 #include "DiagnosticCapture.h"
+#include "SceneStudy.h"
 #include "VisibilityProbe.h"
 #include "DirectionalLighting.h"
 #include "EngineLighting.h"
@@ -214,9 +215,13 @@ namespace ovl
 		// Called from the before-UI hook. Draws into whatever render target the
 		// engine currently has bound, which is the frame we are mid-way through
 		// building, so the UI pass lands on top of us.
-		void DrawIntoCurrentTarget();
+		void DrawIntoCurrentTarget(bool allowLateStockNV=false);
+		void DrawLateStockNV();
+		void FinishLateStockNV();
 		// CPU-only checkpoint; no drawing outside the accepted anchor.
 		void ObserveVisibilityStage(const char* stage);
+		bool HasInnerWork();
+		void ObserveInnerOrder(unsigned branch);
 
 		// The immediate context, for frame-order probing.
 		ID3D11DeviceContext* Context() const noexcept { return _context.Get(); }
@@ -230,6 +235,7 @@ namespace ovl
 		std::string ProfilingStatsLocked() const;
 		void TickDiagnosticProfiling();
 		DiagnosticCapture _diagnosticCapture;
+		SceneStudy _sceneStudy;
 		std::uint64_t _materialCopyCount{},_materialCopyFailures{};
 		Renderer() = default;
 #ifdef NATIVE_OVERLAYS_TESTS
@@ -265,10 +271,11 @@ namespace ovl
 		void TickTime();
 		void TickBreath();
 		void TickRain();
-		bool CaptureSceneColor(ID3D11RenderTargetView* target);
+		bool CaptureSceneColor(ID3D11RenderTargetView* target, unsigned width, unsigned height);
+		unsigned _activeWidth{}, _activeHeight{};
 		void ResetSceneColor();
 		void TickEnvironmentLighting();
-		double _lightCaptureUntil{}, _lightCaptureNextLog{};
+		double _lightCaptureUntil{}, _lightCaptureNextLog{}, _environmentDiagnosticNextLog{};
 		// Developer-only local PoC. File opt-in; disabled by default.
 		bool _directionalPoc{}, _directionalAudit{};
 		double _directionalPoll{}, _directionalLog{};
@@ -286,6 +293,10 @@ namespace ovl
 		bool _nvProbe{};
 		double _nvProbePoll{}, _nvProbeLog{}, _nvProbeChangeLog{};
 		bool _nvReplace{}; NVReplacementState _nvState{}; ShaderNightVisionConstants _nvConstants{};
+		float _nvLensNeutral{};
+		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> _lateStockTarget;
+		unsigned _lateStockWidth{},_lateStockHeight{};
+		bool _lateStockRejected{},_lateStockLogged{},_lateStockGlowLogged{};
 		bool _nvSubmitted{}, _sceneLinear{}; double _nvPassLog{}; int _nvPassLogged{}; int _nvBindLogged{}; int _nvToneLogged{-1}; double _sceneProbeNext{};
 		NightVisionProbeSample _nvLastLogged;
 		void TickMotion();
@@ -327,13 +338,13 @@ namespace ovl
 
 		// Draws all ready layers into `target`, saving and restoring every
 		// pipeline state it touches.
-		void DrawLayers(ID3D11RenderTargetView* target, unsigned width, unsigned height);
+		void DrawLayers(ID3D11RenderTargetView* target, unsigned width, unsigned height, bool lateStockNV=false);
 
 		// The draw itself, assuming state is already saved.
-		void DrawBoundLayers(ID3D11RenderTargetView* target, unsigned width, unsigned height);
+		void DrawBoundLayers(ID3D11RenderTargetView* target, unsigned width, unsigned height, bool lateStockNV);
 		bool DrawNightVisionPass(ID3D11RenderTargetView* target,bool referenceTone);
 		void PrepareNightVisionGlow(unsigned width,unsigned height,
-			const MaterialProjection* projection,const MaterialDiagnosticControl& diagnostic,std::uint64_t diagnosticRevision);
+			const MaterialProjection* projection,const MaterialDiagnosticControl& diagnostic,std::uint64_t diagnosticRevision,bool stockGlow);
 		void DrawNightVisionHalation(RenderOverlay& overlay,ID3D11RenderTargetView* target,
 			unsigned width,unsigned height,const MaterialDiagnosticControl& diagnostic,std::uint64_t revision);
 		void ProbeSceneCopy();
@@ -349,6 +360,8 @@ namespace ovl
 		bool _pipelineReady{ false };
 		PipelineRetry _pipelineRetry;
 		bool _glassShaderAvailable{ false }, _glassStageWarning{ false };
+		bool _sceneVisibilityShaderAvailable{ false };
+		bool _sceneShadowAttenuationAvailable{ false };
 		bool _texturesLoaded{ false };
 		float _opacity{ 1.0f };
 		OpacityTransition _opacityFade;

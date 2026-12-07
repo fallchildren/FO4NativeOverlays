@@ -186,9 +186,11 @@ namespace ovl
 				// so the layer silently rendered different art than the author asked for.
 				for(const auto& member:glass->AsObject())
 					if(member.first!="tintStrength"&&member.first!="rainStrength"&&member.first!="refractionPixels"&&
-					   member.first!="dropletsMap"&&member.first!="rivuletsMap")
+					   member.first!="dropletsMap"&&member.first!="rivuletsMap"&&member.first!="neutralTintDuringNightVision")
 						return ctx.Fail("unknown glass field \""+member.first+"\"");
+				if(!BooleanFields(*glass,{"neutralTintDuringNightVision"},ctx))return false;
 				out.glass.enabled=true;
+				out.glass.neutralTintDuringNightVision=glass->GetBool("neutralTintDuringNightVision",false);
 				for(const auto* field:{"tintStrength","rainStrength","refractionPixels"})
 					if(const auto* v=glass->Find(field);v && (!v->IsNumber() || !std::isfinite(v->AsFloat())))
 						return ctx.Fail("glass fields must be finite numbers");
@@ -224,6 +226,20 @@ namespace ovl
 			out.opacity = std::clamp(node.GetFloat("opacity", 1.0f), 0.0f, 1.0f);
 			out.scriptTint = node.GetBool("scriptTint", false);
 			out.lighting = node.GetBool("lighting", false);
+			if (const auto* visibility = node.Find("sceneVisibility")) {
+				if (visibility->IsBool()) out.sceneVisibility = visibility->AsBool();
+				else if (visibility->IsObject()) {
+					if (!OnlyFields(*visibility,{"minimumCoverage","shadowAttenuation"},ctx,"sceneVisibility") ||
+						!NumericFields(*visibility,{"minimumCoverage","shadowAttenuation"},ctx)) return false;
+					out.sceneVisibility = true;
+					out.sceneMinimumCoverage = visibility->GetFloat("minimumCoverage", .25f);
+					if (out.sceneMinimumCoverage < 0 || out.sceneMinimumCoverage > 1)
+						return ctx.Fail("sceneVisibility minimumCoverage must be in [0,1]");
+					out.sceneShadowAttenuation = visibility->GetFloat("shadowAttenuation", 0.f);
+					if (out.sceneShadowAttenuation < 0 || out.sceneShadowAttenuation > 1)
+						return ctx.Fail("sceneVisibility shadowAttenuation must be in [0,1]");
+				} else return ctx.Fail("sceneVisibility must be boolean or object");
+			}
 			out.oversized = node.GetBool("oversized", true);
 			if(const auto* visibility=node.Find("directionalVisibility")) {
 				if(!visibility->IsObject())return ctx.Fail("directionalVisibility must be an object");
@@ -357,6 +373,8 @@ namespace ovl
 				if(!(b.flowSpeed>=0.f && b.flowSpeed<=4.f))
 					return ctx.Fail("blood flowSpeed must be 0..4");
 			}
+			if (out.sceneVisibility && (out.glass.enabled || !out.normalMap.empty() || out.breath || out.blood.enabled || out.blend != Blend::Normal))
+				return ctx.Fail("sceneVisibility requires ordinary normal-blend artwork without glass, normals, breath or blood");
 			if (const auto* timeline = node.Find("opacityTimeline")) {
 				if (!timeline->IsObject()) return ctx.Fail("opacityTimeline must be an object");
 				const auto* keys = timeline->Find("keys");

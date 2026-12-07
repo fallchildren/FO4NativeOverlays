@@ -176,7 +176,7 @@ Eye-adaptation timing/settings, source evaluation, helmet illumination, authored
 textures, material strength and HUD grading are unchanged. The illumination source
 continues using legacy transfer; its output is bit-identical when this selector
 alone changes in the synthetic GPU check. Neutral activation and NV-off preserve
-the legacy result. Existing NV and Quad CB sizes stay 64 and 272 bytes; the world
+the legacy result. NV stays 64 bytes; Quad is now 288 bytes with the scene-visibility extension; the world
 copy uses a previously reserved grading component.
 
 ### Explicit optical-only visibility probe (new diagnostic build)
@@ -247,7 +247,7 @@ does not relax light selection or permit leakage through room boundaries.
 
 ## Rendering and validation boundaries
 
-Quad b0 stays 272 bytes and Environment b1 stays 352 bytes. Only the three
+Quad b0 is now 288 bytes (272-byte legacy prefix plus scene visibility) and Environment b1 stays 352 bytes. Only the three
 previously reserved ambientGain components carry diagnostic mode, source/flags
 and exposure. Zero/unbound values retain normal shading at unity exposure. The
 material-only shader flavor ignores these engine-buffer diagnostics.

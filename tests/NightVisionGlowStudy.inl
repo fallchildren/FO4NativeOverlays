@@ -163,7 +163,32 @@ int CheckNightVisionGlow(ID3DBlob* vsCode,ID3DBlob* psCode,ID3DBlob* glowCode,ID
     context->PSSetShaderResources(2,1,material.view.GetAddressOf());context->PSSetShaderResources(5,1,field.view.GetAddressOf());context->Draw(4,0);
     return read(target.Get());
   };
-  const auto lit=render(albedo,normal);const auto center=8*32+16;
+  // Late stock route: the RGBA8 copy already contains coloured NV. The
+  // source-only constants must work without any replacement tint or grading.
+  const auto savedNV=nv;
+  nv={};nv.control[0]=nv.control[3]=1;
+  Texture stock;
+  D3D11_TEXTURE2D_DESC stockDesc{};stockDesc.Width=stockDesc.Height=stockDesc.MipLevels=stockDesc.ArraySize=1;
+  stockDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;stockDesc.SampleDesc.Count=1;
+  stockDesc.Usage=D3D11_USAGE_IMMUTABLE;stockDesc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+  const std::uint8_t redStock[]{128,0,0,255};D3D11_SUBRESOURCE_DATA stockData{redStock,sizeof(redStock),0};
+  HR(device->CreateTexture2D(&stockDesc,&stockData,&stock.texture),"stock glow RGBA8 source");
+  HR(device->CreateShaderResourceView(stock.texture.Get(),nullptr,&stock.view),"stock glow SRV");
+  scene=stock;q.params[0]=0;
+  const auto preStockExtraction=read(target.Get());
+  source(false);regions=read(field.texture.Get(),6);
+  const float redLinear=std::pow((128.f/255.f+.055f)/1.055f,2.4f);
+  check(std::abs(regions[0][0]-redLinear/(1.f+redLinear*.2126f))<.001f &&
+      regions[0][1]==0 && regions[0][2]==0,"stock RGBA8 source decoded once without regrading");
+  check(read(target.Get())==preStockExtraction,"stock colour extraction leaves world pixels unchanged");
+  const auto center=8*32+16;
+  const auto stockLit=render(albedo,normal);
+  glow.frame[3]=0;const auto stockUnlit=render(albedo,normal);
+  check(stockLit[center][0]>stockUnlit[center][0]+.001f && stockLit[center][1]==stockUnlit[center][1] &&
+      stockLit[center][2]==stockUnlit[center][2] && stockLit[center][3]==stockUnlit[center][3],
+      "encoded frame gets stock red bleed only and retains coverage; zero NV strength removes glow");
+  glow.frame[3]=1;scene=originalScene;q.params[0]=1;nv=savedNV;source(false);
+  const auto lit=render(albedo,normal);
   check(lit[center][1]>.001f&&lit[center][0]<1e-5f&&lit[center][2]<1e-5f,"material receives NV diffuse light, not grading");
   check(lit[center][3]==1,"illumination preserves coverage");
   check(render(albedo,tilted)[center][1]<lit[center][1],"normal orientation changes illumination");

@@ -66,6 +66,7 @@ unsigned char Encode(float value) {
                              : 1.055f * std::pow(value, 1.f / 2.4f) - .055f;
   return static_cast<unsigned char>(std::clamp(value, 0.f, 1.f) * 255 + .5f);
 }
+#include "check_scene_visibility.h"
 #include "GpuProfilingStudy.inl"
 #include "NightVisionGlowStudy.inl"
 #include "EngineReadValidationStudy.inl"
@@ -86,8 +87,8 @@ int main(int argc, char **argv) {
       D3D11_SHADER_DESC desc{};HR(reflection->GetDesc(&desc),"artwork stats");
       for(unsigned i=0;i<desc.BoundResources;++i){D3D11_SHADER_INPUT_BIND_DESC b{};HR(reflection->GetResourceBindingDesc(i,&b),"artwork binding");
         if((b.Type==D3D_SIT_CBUFFER&&b.BindPoint!=0)||(b.Type==D3D_SIT_TEXTURE&&b.BindPoint>=4))throw std::runtime_error("artwork specialization retained structural/NV resources");}
-      D3D11_SHADER_BUFFER_DESC cb{};HR(reflection->GetConstantBufferByName("Quad")->GetDesc(&cb),"artwork Quad");if(cb.Size!=272)throw std::runtime_error("artwork Quad ABI");
-      std::cout<<"PASS artwork specialization: Quad272, no engine/NV/cube/emission bindings; instructions="<<desc.InstructionCount<<" temps="<<desc.TempRegisterCount;
+      D3D11_SHADER_BUFFER_DESC cb{};HR(reflection->GetConstantBufferByName("Quad")->GetDesc(&cb),"artwork Quad");if(cb.Size!=sizeof(Quad))throw std::runtime_error("artwork Quad ABI");
+      std::cout<<"PASS artwork specialization: Quad288, no engine/NV/cube/emission bindings; instructions="<<desc.InstructionCount<<" temps="<<desc.TempRegisterCount;
       ComPtr<ID3D11ShaderReflection> fullReflection;HR(D3DReflect(ps->GetBufferPointer(),ps->GetBufferSize(),IID_PPV_ARGS(&fullReflection)),"structural reflection");
       D3D11_SHADER_DESC fullDesc{};HR(fullReflection->GetDesc(&fullDesc),"structural stats");
       std::cout<<" structuralInstructions="<<fullDesc.InstructionCount<<'\n';
@@ -106,7 +107,7 @@ int main(int argc, char **argv) {
     if (cbdesc.Size != sizeof(Quad))
       throw std::runtime_error("Quad ABI size mismatch");
     const std::pair<const char *, unsigned> offsets[] = {
-        {"params", 48}, {"glass", 224}, {"scene", 240}, {"wet", 256}};
+        {"params", 48}, {"glass", 224}, {"scene", 240}, {"wet", 256}, {"sceneVisibility", 272}};
     for (auto [name, offset] : offsets) {
       D3D11_SHADER_VARIABLE_DESC d{};
       HR(reflect->GetConstantBufferByName("Quad")
@@ -146,7 +147,7 @@ int main(int argc, char **argv) {
     }
     if (source.find("#define NATIVE_OVERLAYS_GLASS_ABI 3") == std::string::npos)
       throw std::runtime_error("missing glass ABI 3 marker");
-    std::cout << "PASS: actual VS/PS D3DCompile; Quad ABI 272 bytes, scene "
+    std::cout << "PASS: actual VS/PS D3DCompile; Quad ABI 288 bytes, scene "
                  "t3, Toadstorm droplets t1 and rivulets t2, ABI 3\n";
     if(glowCode) {
       D3D11_SHADER_BUFFER_DESC d{};
@@ -164,6 +165,7 @@ int main(int argc, char **argv) {
       throw std::runtime_error("missing material ABI 3 marker");
     bool browVisibilityStudy=false,nvGlowStudy=false;
     std::filesystem::path nvGlowAssets,referenceShader;
+    bool sceneVisibilityStudy=false;
     bool compileOnly=false, materialStudy=false, directionalStudy=false, engineStudy=false, specularStudy=false, materialV2Study=false, diagnosticStudy=false, worldLightingStudy=false, viewProjectionStudy=false;
     bool useSpecularChannel=true;
     for(int n=1;n<argc;++n) {
@@ -172,6 +174,7 @@ int main(int argc, char **argv) {
       else if(std::string(argv[n])=="--nv-glow-assets" && n+1<argc){nvGlowStudy=true;nvGlowAssets=argv[++n];}
       else if(std::string(argv[n])=="--brow-visibility-study"){browVisibilityStudy=true;engineStudy=true;worldLightingStudy=true;}
       else if(std::string(argv[n])=="--compile-only")compileOnly=true;
+      else if(std::string(argv[n])=="--scene-visibility-study")sceneVisibilityStudy=true;
       else if(std::string(argv[n])=="--root" && n+1<argc)fixtureRoot=argv[++n];
       else if(std::string(argv[n])=="--shader" && n+1<argc)++n;
       else if(std::string(argv[n])=="--material-study")materialStudy=true;
@@ -184,6 +187,7 @@ int main(int argc, char **argv) {
       else if(std::string(argv[n])=="--view-projection-study"){engineStudy=true;materialV2Study=true;worldLightingStudy=true;viewProjectionStudy=true;}
       else throw std::runtime_error("expected --compile-only, --material-study, --directional-study or --root PATH");
     }
+    if(sceneVisibilityStudy)return CheckSceneVisibility(vs.Get(),ps.Get(),artworkCode.Get());
     if(compileOnly)return 0;
     if(!referenceShader.empty())referenceCode=Compile(Read(referenceShader),"PSMain","ps_5_0");
     if(nvGlowStudy) {
@@ -396,6 +400,43 @@ int main(int argc, char **argv) {
     const char *names[]{"clear",  "red",    "blue",   "green",
                         "bright", "orange", "yellow", "purple"};
     ovl::MaterialScene materialScene;
+    {
+      // Output-sized scene allocation, but only its top-left quadrant was
+      // rendered. Bright padding must never enter material reflection mips.
+      const float padding[]{1,0,1,1};
+      context->ClearRenderTargetView(rtv.Get(),padding);
+      context->OMSetRenderTargets(0,nullptr,nullptr);
+      const unsigned activeW=W/2,activeH=H/2;
+      const D3D11_BOX region{0,0,0,activeW,activeH,1};
+      const std::vector<unsigned> black(activeW*activeH,0);
+      context->UpdateSubresource(target.Get(),0,&region,black.data(),activeW*4,0);
+      auto smallestMip=[&]() {
+        D3D11_TEXTURE2D_DESC desc{};materialScene.texture->GetDesc(&desc);
+        const unsigned last=desc.MipLevels-1;
+        desc.Width=desc.Height=desc.MipLevels=1;desc.BindFlags=desc.MiscFlags=0;
+        desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> readback;
+        HR(device->CreateTexture2D(&desc,nullptr,&readback),"active-scene mip readback");
+        context->CopySubresourceRegion(readback.Get(),0,0,0,0,materialScene.texture.Get(),last,nullptr);
+        D3D11_MAPPED_SUBRESOURCE read{};
+        HR(context->Map(readback.Get(),0,D3D11_MAP_READ,0,&read),"active-scene mip map");
+        const unsigned value=*static_cast<const unsigned*>(read.pData);
+        context->Unmap(readback.Get(),0);return value;
+      };
+      if(!materialScene.Capture(device.Get(),context.Get(),rtv.Get(),64*1024*1024) || smallestMip()==0)
+        throw std::runtime_error("full-scene control did not include bright padding");
+      if(!materialScene.Capture(device.Get(),context.Get(),rtv.Get(),64*1024*1024,activeW,activeH) ||
+          materialScene.width!=activeW || materialScene.height!=activeH || smallestMip()!=0)
+        throw std::runtime_error("active-scene crop leaked padding into reflection mips");
+      if(materialScene.Capture(device.Get(),context.Get(),rtv.Get(),64*1024*1024,W+1,H) || materialScene.valid)
+        throw std::runtime_error("invalid active extent accepted");
+      // Returning to native rendering must recreate a full-sized capture.
+      if(!materialScene.Capture(device.Get(),context.Get(),rtv.Get(),64*1024*1024) ||
+          materialScene.width!=W || materialScene.height!=H || smallestMip()==0)
+        throw std::runtime_error("native-scene capture failed after resize");
+      materialScene.Reset();
+      std::puts("PASS active scene crop / padding-free reflection mips / native resize");
+    }
     auto render = [&](const std::array<float, 3> &colour, float water,
                       float time, bool capture = true,
                       ID3D11PixelShader *diagnosticPixel = nullptr,

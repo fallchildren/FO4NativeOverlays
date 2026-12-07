@@ -28,7 +28,7 @@ PSC_HEADERS ?= $(ROOT)/scripts/Source
 PSC_FLAGS ?= $(BUILD)/native-api.flg
 PSC := scripts/Source/NativeOverlays.psc
 PEX := $(BUILD)/scripts/NativeOverlays.pex
-TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry shader_worker shader_cache nightvision_glow blood_probe trigger
+TESTS := logic resources hardening sunlight directional environment material material_diagnostics material_lighting nightvision nv_evaluation_parser settings pipeline_retry shader_worker shader_cache nightvision_glow blood_probe trigger render_extent
 SHADER_CHECK_ARGS ?= --compile-only
 HOST_TESTS := $(addprefix $(BUILD)/test_,$(TESTS))
 HOST_FLAGS := -std=c++20 -pthread -Wall -Wextra -O1
@@ -202,7 +202,7 @@ check-shaders: toolchain $(D3DCOMPILER)
 	    flags+=(/imsvc "$(TOOLCHAIN)/xwin/$$dir"); \
 	  done; \
 	  objects=(); \
-	  for src in tests/check_shader_d3d.cpp native/src/Json.cpp native/src/Overlay.cpp native/src/DDSTextureLoader11.cpp native/src/MaterialScene.cpp native/src/NightVisionGlowField.cpp; do \
+	  for src in tests/check_shader_d3d.cpp native/src/Json.cpp native/src/Overlay.cpp native/src/DDSTextureLoader11.cpp native/src/MaterialScene.cpp native/src/NightVisionGlowField.cpp native/src/SceneStudy.cpp; do \
 	    obj="$(BUILD)/shader-check/$$(basename "$${src%.cpp}").obj"; \
 	    clang-cl "$${flags[@]}" /c "$$src" "/Fo$$obj"; objects+=("$$obj"); \
 	  done; \
@@ -211,7 +211,7 @@ check-shaders: toolchain $(D3DCOMPILER)
 	    "/libpath:$(TOOLCHAIN)/xwin/crt/lib/x86_64" \
 	    "/libpath:$(TOOLCHAIN)/xwin/sdk/lib/um/x86_64" \
 	    "/libpath:$(TOOLCHAIN)/xwin/sdk/lib/ucrt/x86_64" "$${objects[@]}" \
-	    d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib advapi32.lib; \
+	    d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib advapi32.lib shell32.lib; \
 	  cp "$(D3DCOMPILER)" "$(BUILD)/shader-check/d3dcompiler_47.dll"; \
 	  WINEDLLOVERRIDES=d3dcompiler_47=n WINEDEBUG="$${WINEDEBUG:--all}" wine $(BUILD)/shader-check/check_shader_d3d.exe $(SHADER_CHECK_ARGS)
 
@@ -243,7 +243,8 @@ package: test native pex licenses check-shaders
 	  trap 'rm -rf "$$stage"; rm -f "$$archive"' EXIT; \
 	  rm -f "$$archive"; \
 	  mkdir -p "$$stage/Data/F4SE/Plugins/NativeOverlays" \
-	           "$$stage/Data/Scripts/Source" "$$stage/Data/NativeOverlays/glass-fx"; \
+	           "$$stage/Data/Scripts/Source" "$$stage/Data/NativeOverlays/glass-fx" \
+	           "$$stage/Data/NativeOverlays/_framework/rain"; \
 	  cp native/build/NativeOverlays.dll "$$stage/Data/F4SE/Plugins/"; \
 	  cp native/src/shaders/layer.hlsl config/settings.json \
 	     $(BUILD)/runtime/Data/F4SE/Plugins/NativeOverlays/LICENSES.txt \
@@ -253,6 +254,8 @@ package: test native pex licenses check-shaders
 	  cp Data/NativeOverlays/glass-fx/toadstorm-droplets.dds \
 	     Data/NativeOverlays/glass-fx/toadstorm-rivulets.dds \
 	     "$$stage/Data/NativeOverlays/glass-fx/"; \
+	  cp Data/NativeOverlays/glass-fx/toadstorm-droplets.dds "$$stage/Data/NativeOverlays/_framework/rain/droplets.dds"; \
+	  cp Data/NativeOverlays/glass-fx/toadstorm-rivulets.dds "$$stage/Data/NativeOverlays/_framework/rain/rivulets.dds"; \
 	  (cd "$$stage" && "$(SEVENZ)" a -tzip -mx=9 -bd "$$archive" Data >/dev/null); \
 	  $(PYTHON) tests/check_release.py --version "$(VERSION)" \
 	    --source-url "$(SOURCE_URL)" --archive "$$archive"; \

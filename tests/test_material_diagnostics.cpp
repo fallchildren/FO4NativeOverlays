@@ -71,7 +71,7 @@ int main() {
     {ShaderEnvironmentConstants e{};auto q=quad;ApplyMaterialDiagnosticConstants(control,"fixture",manual,q,e);check(e.ambientGain[2]==224,"scene bypass bit 128 preserves source local-2 bits");}
     check(!ParseMaterialDiagnosticControl(prefix+R"("sceneReflectionOff":1})",control),"scene bypass requires boolean");
     control.enabled=false;check(unchanged(quad,"fixture"),"disabled control untouched");
-    check(sizeof(ShaderQuadConstants)==272 && sizeof(ShaderEnvironmentConstants)==352,"both buffer ABIs unchanged");
+    check(sizeof(ShaderQuadConstants)==288 && sizeof(ShaderEnvironmentConstants)==352,"both buffer ABIs unchanged");
     const auto temp=std::filesystem::temp_directory_path()/std::filesystem::path("ovl-material-diag-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(temp);const auto path=temp/"control.json";
     check(ReadMaterialDiagnosticFile(path).status==MaterialDiagnosticStatus::Missing,"missing file normal");

@@ -6,13 +6,13 @@
 
 namespace ovl {
 namespace {
-std::atomic<unsigned> flags{3u|16u|(256u<<16)};
+std::atomic<unsigned> flags{1u|16u|(256u<<16)};
 void Store(const RuntimeSettings& s) {
-	flags.store((s.engineLighting?1u:0u)|(s.nightVision?2u:0u)|(s.diagnostics?4u:0u)|(s.bloodProbe?8u:0u)|(s.lightingReadCache?16u:0u)|(s.residentBudgetMiB<<16),std::memory_order_release);
+	flags.store((s.engineLighting?1u:0u)|(s.diagnostics?4u:0u)|(s.bloodProbe?8u:0u)|(s.lightingReadCache?16u:0u)|(s.residentBudgetMiB<<16),std::memory_order_release);
 }
 }
 bool ParseRuntimeSettings(const std::string& text, RuntimeSettings& out, std::string& error) {
-	out={false,false,false,false};error.clear();
+	out={false,false,false};error.clear();
 	if(text.size()>16384) {error="settings exceed 16 KiB";return false;}
 	const auto root=json::Value::Parse(text,error);
 	if(!error.empty()) return false;
@@ -27,7 +27,12 @@ bool ParseRuntimeSettings(const std::string& text, RuntimeSettings& out, std::st
 			if(!value.IsNumber()||!std::isfinite(value.AsDouble())||value.AsDouble()!=std::floor(value.AsDouble())||value.AsDouble()<256||value.AsDouble()>1024) {error="residentBudgetMiB must be an integer in 256..1024";return false;}
 			parsed.residentBudgetMiB=static_cast<std::uint32_t>(value.AsDouble());continue;
 		}
-		bool* field=key=="engineLighting"?&parsed.engineLighting:key=="nightVision"?&parsed.nightVision:key=="diagnostics"?&parsed.diagnostics:key=="bloodProbe"?&parsed.bloodProbe:key=="lightingReadCache"?&parsed.lightingReadCache:nullptr;
+		// Accept pre-3.0 and candidate settings without letting them change stock NV.
+		if(key=="nightVision" || key=="stockNightVisionVisor") {
+			if(!value.IsBool()) {error="settings key must be boolean: "+key;return false;}
+			continue;
+		}
+		bool* field=key=="engineLighting"?&parsed.engineLighting:key=="diagnostics"?&parsed.diagnostics:key=="bloodProbe"?&parsed.bloodProbe:key=="lightingReadCache"?&parsed.lightingReadCache:nullptr;
 		if(!field) {error="unknown settings key: "+key;return false;}
 		if(!value.IsBool()) {error="settings key must be boolean: "+key;return false;}
 		*field=value.AsBool();
@@ -55,6 +60,6 @@ bool LoadRuntimeSettings(const std::filesystem::path& path, std::string& error) 
 }
 RuntimeSettings GetRuntimeSettings() noexcept {
 	const unsigned value=flags.load(std::memory_order_acquire);
-	return {(value&1)!=0,(value&2)!=0,(value&4)!=0,(value&8)!=0,value>>16,(value&16)!=0};
+	return {(value&1)!=0,(value&4)!=0,(value&8)!=0,value>>16,(value&16)!=0};
 }
 }

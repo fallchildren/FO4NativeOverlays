@@ -168,6 +168,22 @@ int main(int argc, char **argv)
 		}
 		MustFail(std::string(R"({"intentKeys": {"score": {"type": "text"}}, )") + kLayer + "}", "type must be bool or number");
 		MustFail(std::string(R"({"intentKeys": {"charge": {"type": "number", "range": [2, 1]}}, )") + kLayer + "}", "range must be finite and increasing");
+		Check(!Parse(R"({"layers":[{"texture":"a.dds"}]})").layers[0].sceneVisibility,"scene visibility default off");
+		Check(Parse(R"({"layers":[{"texture":"a.dds","lighting":true,"sceneVisibility":true}]})").layers[0].sceneVisibility,"ordinary scene visibility opt-in");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":1}]})","sceneVisibility must be boolean or object");
+		Check(Parse(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"minimumCoverage":0.75}}]})").layers[0].sceneMinimumCoverage==.75f,"scene visibility per-layer coverage");
+		Check(Parse(R"({"layers":[{"texture":"a.dds","sceneVisibility":{}}]})").layers[0].sceneMinimumCoverage==.25f,"scene visibility object defaults");
+		Check(Parse(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"shadowAttenuation":0.15}}]})").layers[0].sceneShadowAttenuation==.15f,"scene visibility per-layer shadow attenuation");
+		Check(Parse(R"({"layers":[{"texture":"a.dds","sceneVisibility":true}]})").layers[0].sceneShadowAttenuation==0.f,"scene visibility shadow attenuation defaults off");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"shadowAttenuation":1.1}}]})","shadowAttenuation must be in");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"shadowAttenuation":"0.15"}}]})","shadowAttenuation must be finite numeric");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"minimumCoverage":-0.1}}]})","minimumCoverage must be in");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"minimumCoverage":1.1}}]})","minimumCoverage must be in");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"minimumCoverage":"0.75"}}]})","minimumCoverage must be finite numeric");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":{"typo":0.75}}]})","sceneVisibility");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":true,"glass":{}}]})","sceneVisibility requires ordinary");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":true,"normalMap":"n.dds"}]})","sceneVisibility requires ordinary");
+		MustFail(R"({"layers":[{"texture":"a.dds","sceneVisibility":true,"blend":"additive"}]})","sceneVisibility requires ordinary");
 	}
 	catch (const std::exception &error)
 	{

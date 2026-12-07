@@ -41,7 +41,7 @@ Unmarked atlases cannot bind this mode. This optional resource encoding uses
 material ABI3 and does not change glass ABI3.
 
 Shader advertises `NATIVE_OVERLAYS_HEIGHT_SHADOW_ABI 1`. Draws are withheld if the
-matching marker is absent. Quad272 and Environment352 survive. params.w=11
+matching marker is absent. The legacy 272-byte Quad prefix and Environment352 survive; scene visibility appends 16 bytes to Quad. params.w=11
 indicates this mode; the unused W components carry source width/height, height
 range and trace distance. t0..t3/b0..b2 remain; scene/glass t3 is not multiplexed.
 

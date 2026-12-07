@@ -18,6 +18,8 @@ FILES = {
     'Data/Scripts/Source/NativeOverlays.psc': 'scripts/Source/NativeOverlays.psc',
     'Data/NativeOverlays/glass-fx/toadstorm-droplets.dds': 'Data/NativeOverlays/glass-fx/toadstorm-droplets.dds',
     'Data/NativeOverlays/glass-fx/toadstorm-rivulets.dds': 'Data/NativeOverlays/glass-fx/toadstorm-rivulets.dds',
+    'Data/NativeOverlays/_framework/rain/droplets.dds': 'Data/NativeOverlays/glass-fx/toadstorm-droplets.dds',
+    'Data/NativeOverlays/_framework/rain/rivulets.dds': 'Data/NativeOverlays/glass-fx/toadstorm-rivulets.dds',
 }
 NOTICE = 'Data/F4SE/Plugins/NativeOverlays/LICENSES.txt'
 
@@ -86,7 +88,7 @@ def verify_zip(path, payloads):
         actual_files = {info.filename for info in archive.infolist() if not info.is_dir()}
         if (len(names) != len(set(names)) or actual_files != expected or
                 not set(names) <= expected | directories):
-            raise ValueError('runtime ZIP differs from exact eight-file allowlist')
+            raise ValueError('runtime ZIP differs from exact ten-file allowlist')
         for name in actual_files:
             if archive.read(name) != payloads[name]:
                 raise ValueError(f'archive payload mismatch: {name}')
@@ -110,7 +112,7 @@ def check_inputs(root, version, source_url):
     if f'#define NO_VERSION_STRING "{version}"' not in header:
         raise ValueError('native version header does not match release')
     settings = json.loads(payloads['Data/F4SE/Plugins/NativeOverlays/settings.json'])
-    defaults = dict(schemaVersion=1, engineLighting=True, nightVision=True, diagnostics=False,
+    defaults = dict(schemaVersion=1, engineLighting=True, diagnostics=False,
                         bloodProbe=False, residentBudgetMiB=256, lightingReadCache=True)
     if settings != defaults or any(type(settings[key]) is not type(value) for key, value in defaults.items()):
         raise ValueError('release settings must match production defaults')
@@ -134,6 +136,6 @@ if __name__ == '__main__':
     payloads = check_inputs(ROOT, args.version, args.source_url)
     if args.archive:
         verify_zip(args.archive, payloads)
-        print('Verified runtime ZIP: exact eight-file allowlist and matching payloads')
+        print('Verified runtime ZIP: exact ten-file allowlist and matching payloads')
     else:
         print('Verified matching release inputs')

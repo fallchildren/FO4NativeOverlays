@@ -15,6 +15,7 @@
 // data: the overlay definition is hot reloadable and so is the shader.
 
 #define NATIVE_OVERLAYS_GLASS_ABI 3
+#define NATIVE_OVERLAYS_SCENE_VISIBILITY_ABI 3
 #define NATIVE_OVERLAYS_MATERIAL_ABI 3
 #define NATIVE_OVERLAYS_MATERIAL_DIAGNOSTICS_ABI 1
 #define NATIVE_OVERLAYS_MATERIAL_LIGHTING_ABI 2
@@ -41,7 +42,7 @@ cbuffer Quad : register(b0)
 	float2 uvOffset;   // usually 0,0
 	float4 tint;       // rgb tint, a = layer opacity
 	float4 params;     // x = 1 when the target is linear and needs gamma decode,
-	                   // y = seconds since start, z = script tint enabled,
+	                   // y = shadow attenuation on sceneVisibility layers; z = script tint enabled,
 	                   // w = material layout: 0 R, 1 RG, 3 RGBA (environmentMask B / ambient visibility A)
 	float4 transform;  // x = roll radians, y = viewport aspect
 	float4 scriptParams; // Papyrus params 0..3; RGB is authored in sRGB
@@ -55,6 +56,7 @@ cbuffer Quad : register(b0)
 	float4 glass; // glass: enabled/tint/wetness/refraction; material: 0/projection XY/bias X
 	float4 scene; // inverse size XY; material ready+encoding (1 linear/2 encoded), projection bias Y
 	float4 wet;   // glass: clock/rate/gain/0; material: manual RGB/lighting-contract tag
+	float4 sceneVisibility; // x=0 disabled or 1+minimumCoverage; snapshot encoding, inverse extent
 };
 
 // Evaluated night-vision parameters, PS b2. Unbound the block reads zero, so
@@ -1081,6 +1083,45 @@ float4 PSMain(VSOut i) : SV_TARGET
 		float l = dot(c.rgb, float3(0.299, 0.587, 0.114));
 		c.rgb = float3(0.15, 1.0, 0.35) * pow(max(l, 0.0), 0.75) * (2.2 + 0.15 * sin(t * 4.0));
 		c.rgb += (Hash(uv0 * 1024.0 + t) - 0.5) * 0.06;
+	}
+
+	if (sceneVisibility.x > 0.5) {
+		if (sceneVisibility.y < 0.5) return float4(0,0,0,0);
+		float2 sceneUV = i.pos.xy * sceneVisibility.zw;
+		float luminance = 0.0;
+		float3 background = 0.0;
+		[unroll] for (int sy = -1; sy <= 1; ++sy) {
+			[unroll] for (int sx = -1; sx <= 1; ++sx) {
+				float3 value = max(sceneColour.SampleLevel(sample,
+					sceneUV + float2(sx,sy) * 8.0 * sceneVisibility.zw, 0).rgb, 0.0);
+				if (sceneVisibility.y < 1.5) value = SrgbToLinear(saturate(value));
+				luminance += dot(value, float3(0.2126,0.7152,0.0722)) / 9.0;
+				if (sx == 0 && sy == 0) background = value;
+			}
+		}
+		// Artistic scene-light response replaces actor dimming for opted-in
+		// artwork. Keep baseline coverage, then bound the actual blend contrast.
+		float coverage = lerp(saturate(sceneVisibility.x-1.0), 1.0, smoothstep(0.001, 0.03, luminance));
+		float3 colour = params.x > 0.5 ? max(c.rgb,0.0) : SrgbToLinear(saturate(c.rgb));
+		colour *= clamp(sqrt(max(luminance,0.0)), 0.04, 1.0);
+		c.rgb = params.x > 0.5 ? colour : LinearToSrgb(colour);
+		c.a = saturate(c.a * coverage);
+		// Per-layer per-channel linear-light change <= 25% of the original
+		// background + 0.0008. The small absolute allowance keeps faint wear
+		// in near-black views. Compute alpha in the actual target blend space,
+		// so encoded UNORM and linear HDR both respect those linear bounds.
+		float3 budget = background * 0.25 + 0.0008;
+		float3 low = max(background-budget,0.0), high = background+budget;
+		float3 baseline = params.x > 0.5 ? background : LinearToSrgb(background);
+		if (params.x < 0.5) { low=LinearToSrgb(low); high=LinearToSrgb(high); }
+		float3 delta = c.rgb-baseline;
+		float3 allowance = lerp(baseline-low,high-baseline,step(0.0,delta));
+		float3 alphaLimit = allowance/max(abs(delta),0.000001);
+		c.a = min(c.a, min(alphaLimit.r,min(alphaLimit.g,alphaLimit.b)));
+		// Attenuate the already bounded contribution, not the pigment itself.
+		// Centre-sample luminance matches the backdrop used for contrast.
+		float backgroundLuma = dot(background, float3(0.2126,0.7152,0.0722));
+		c.a *= 1.0 - saturate(params.y) * (1.0 - smoothstep(0.0002, 0.0009, backgroundLuma));
 	}
 
 	// Premultiplied alpha: rgb is scaled by its own alpha, and the blend is

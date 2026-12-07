@@ -12,8 +12,8 @@ Mods can combine:
   environment masking and separate ambient visibility, plus local height shadows
   and an optional authored reflection environment.
 - Refractive glass, weather-driven droplets/rivulets and breathing condensation.
-- Automatic replacement of supported night-vision grading behind the glass,
-  without tinting near-eye artwork or the HUD.
+- Stock night vision behind eligible visors, with automatic frame colour bleed
+  on the validated output path and the HUD left untouched.
 
 **NativeOverlays is a framework, not a helmet mod.** It does not equip items or
 choose when an overlay should be visible. A consuming mod supplies its artwork,
@@ -36,6 +36,11 @@ Start with the **[documentation index](docs/README.md)**:
 - [Camera view rays and optional near-eye FOV following](docs/view-projection.md),
   [directional visibility](docs/directional-visibility.md) and
   [height shadows](docs/height-shadows.md).
+- [Glass artwork authoring example](docs/glass-authoring.md) and
+  [experimental scene-aware readability](docs/scene-visibility.md) — straight-alpha
+  assets, per-layer coverage, reproducible previews, and validation status.
+- [One-shot scene study](docs/scene-study.md) — explicitly armed developer
+  capture of the real background, foreground colour and shader alpha.
 
 Version 2.0 changes material-channel semantics: material red is specular strength,
 green is smoothness, blue masks environment reflection and alpha is ambient
