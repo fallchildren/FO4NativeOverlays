@@ -31,12 +31,17 @@ environment mask. This is a material renderer using engine lighting inputs, not
 a native world-mesh rendering pass or a complete BGSM loader.
 
 The renderer combines authored lighting, eligible engine sun/local lights and
-ambient inputs. At most four eligible local lights are retained. Captured local
-light attenuation is approximate for near-eye layers, and full world/helmet
-occlusion is not reconstructed. Camera and per-layer view rays affect response;
-see [projection](view-projection.md).
+ambient inputs. At most four eligible local lights are retained. On the verified
+1.11.240 runtime, room-scoped unshadowed point and box lights can qualify via an
+explicit match to the current main-camera room. Boxes also require the eye to
+be inside their oriented volume. Both use the same direct material response and
+source specular flag; box attenuation is sampled at the eye and applied once.
+Unknown room context excludes room-scoped lights rather than admitting every
+room visible through a portal. Full world/helmet occlusion is not reconstructed.
+Camera and per-layer view rays affect response; see [projection](view-projection.md).
 
-Height-field visibility affects direct lighting only; see
+A small angular spread softens the visor’s authored self-shadow edges from
+engine local lights. Height-field visibility affects direct lighting only; see
 [height shadows](height-shadows.md). Glass retains its separate optical path.
 
 ## NV interior glow prototype

@@ -203,7 +203,7 @@ float4 MaterialVisibilityTile(float index,float2 position,float2 dimensions)
 }
 // Height atlas v1: deterministic bounded light-ray approximation. RG is a
 // linearly decodable UNORM16 height, B is support. No parallax or noise.
-float MaterialHeightVisibility(float2 uv,float3 direction)
+float MaterialHeightVisibility(float2 uv,float3 direction,float lightHalfAngle)
 {
 #if !defined(NATIVE_OVERLAYS_MATERIAL_ONLY)
 	if (((uint)round(max(envAmbientGain.z,0.0)) & 8u)!=0) return 1.0;
@@ -250,15 +250,19 @@ float MaterialHeightVisibility(float2 uv,float3 direction)
 		// Footprint AA plus a slightly softer minimum, centered at the old
 		// threshold. Deterministic; no extra texture reads or temporal noise.
 		// Evaluate derivatives before the per-sample support/domain branch.
-		float halfWidth=clamp(.5*(heightFootprint+slopeFootprint*t),.0003,.001);
+		float pixelWidth=clamp(.5*(heightFootprint+slopeFootprint*t),.0003,.001);
+		// The apparent source spread increases with blocker distance. Keep
+		// it bounded; this softens baked visor relief, not world shadow maps.
+		float halfWidth=pixelWidth+min(t*lightHalfAngle*3.14159265,.0015);
 		float visible=1.0-smoothstep(.0002-halfWidth,.0002+halfWidth,penetration);
 		if(sampleInside && field.b>=.999) visibility=min(visibility,visible);
 	}
 	return base.b>=.999 ? visibility : 1.0;
 }
-float MaterialDirectionalVisibility(float2 uv,float3 direction)
+// lightHalfAngle is measured in units of pi (like theta below).
+float MaterialDirectionalVisibility(float2 uv,float3 direction,float lightHalfAngle)
 {
-	if (params.w == 11.0) return MaterialHeightVisibility(uv,direction);
+	if (params.w == 11.0) return MaterialHeightVisibility(uv,direction,lightHalfAngle);
 	if (params.w != 7.0) return 1.0;
 #if !defined(NATIVE_OVERLAYS_MATERIAL_ONLY)
 	if (((uint)round(max(envAmbientGain.z,0.0)) & 8u)!=0) return 1.0;
@@ -283,9 +287,14 @@ float MaterialDirectionalVisibility(float2 uv,float3 direction)
 	float theta=acos(clamp(direction.z,-1.0,1.0))/3.14159265359;
 	float2 a=bounds.xz,b=bounds.yw;
 	float2 footprint=max(max(fwidth(theta-a),fwidth(theta-b)),1e-5);
-	float2 start=a<=0.0 ? 1.0 : smoothstep(a-footprint,a+footprint,theta);
-	float2 end=b>=1.0 ? 1.0 : 1.0-smoothstep(b-footprint,b+footprint,theta);
-	float2 blocked=start*end*saturate((b-a)/(2.0*footprint));
+	float2 widthTheta=max(footprint,lightHalfAngle);
+	float2 start=a<=0.0 ? 1.0 : smoothstep(a-widthTheta,a+widthTheta,theta);
+	float2 end=b>=1.0 ? 1.0 : 1.0-smoothstep(b-widthTheta,b+widthTheta,theta);
+	// Difference of two soft steps filters a finite blocked interval. It
+	// preserves deep shadows and lets narrow occluders cover only part of
+	// the apparent source. Preserve the authored AA path for other inputs.
+	float2 blocked=lightHalfAngle>0.0 ? saturate(start+end-1.0)*step(1e-6,b-a)
+		: start*end*saturate((b-a)/(2.0*footprint));
 	return outside ? 1.0 : saturate((1.0-blocked.x)*(1.0-blocked.y));
 }
 
@@ -347,11 +356,11 @@ float HelmetOpeningAccess(float3 towardLight)
 }
 
 void AccumulateMaterialDirect(float2 geometryUV, float3 base, float3 n, float3 view, float smoothness, float environmentMask,
-	float weight, float3 light, float3 radiance, bool splitDiffuse,
+	float weight, float3 light, float3 radiance, float lightHalfAngle, bool splitDiffuse,
 	inout float3 total, inout float3 direct, inout float3 diffuse)
 {
 	radiance *= HelmetOpeningAccess(light);
-	if (any(radiance != 0.0)) radiance *= MaterialDirectionalVisibility(geometryUV,light);
+	if (any(radiance != 0.0)) radiance *= MaterialDirectionalVisibility(geometryUV,light,lightHalfAngle);
 	float3 contribution = MaterialDirect(base, n, view, smoothness, environmentMask, weight, light, radiance);
 	total += contribution;
 	direct += contribution;
@@ -378,7 +387,7 @@ void AccumulateNightVisionGlow(VSOut i,float2 uv,float3 base,float3 n,float3 vie
 	float2 middle=(glowEmitters[0].xy+glowEmitters[1].xy)*0.5;
 	float2 middleOffset=(middle-screenUV)*float2(max(glowFrame.z,0.01),-1.0);
 	float middleZ=max((glowEmitters[0].z+glowEmitters[1].z)*0.5,0.02);
-	float visibility=MaterialDirectionalVisibility(uv,normalize(float3(middleOffset,middleZ)));
+	float visibility=MaterialDirectionalVisibility(uv,normalize(float3(middleOffset,middleZ)),0.0);
 	[loop] for(uint j=0;j<2;++j) {
 		float3 power=max(nightVisionEmission.SampleLevel(sample,float2(0.25+0.5*j,0.5),6).rgb,0.0);
 		float2 offset=(glowEmitters[j].xy-screenUV)*float2(max(glowFrame.z,0.01),-1.0);
@@ -990,14 +999,14 @@ float4 PSMain(VSOut i) : SV_TARGET
 		float3 direct = float3(0.0, 0.0, 0.0), directDiffuse = float3(0.0, 0.0, 0.0);
 		bool splitDiffuse = debugMode == 8 || debugMode == 9;
 		AccumulateMaterialDirect(uv, base, n, view, smoothness, environmentMask, specularWeight,
-			normalize(keyDirection.xyz), keyColor.rgb * authored, splitDiffuse, linearColour, direct, directDiffuse);
+			normalize(keyDirection.xyz), keyColor.rgb * authored, 0.0, splitDiffuse, linearColour, direct, directDiffuse);
 		AccumulateMaterialDirect(uv, base, n, view, smoothness, environmentMask, specularWeight,
-			normalize(fillDirection.xyz), fillColor.rgb * authored, splitDiffuse, linearColour, direct, directDiffuse);
+			normalize(fillDirection.xyz), fillColor.rgb * authored, 0.0, splitDiffuse, linearColour, direct, directDiffuse);
 #if !defined(NATIVE_OVERLAYS_MATERIAL_ONLY)
 		if (envControl.x > 0.5) {
 			if (envControl.z > 0.5)
 				AccumulateMaterialDirect(uv, base, n, view, smoothness, environmentMask, specularWeight,
-					normalize(envSunDirection.xyz), envSunColor.rgb * MaterialDiagnosticSource(debugSource, 3),
+					normalize(envSunDirection.xyz), envSunColor.rgb * MaterialDiagnosticSource(debugSource, 3), 0.0,
 					splitDiffuse, linearColour, direct, directDiffuse);
 			[unroll] for (uint li = 0; li < 4; ++li) {
 				if (li >= (uint)envControl.y) break;
@@ -1018,7 +1027,7 @@ float4 PSMain(VSOut i) : SV_TARGET
 				}
 				AccumulateMaterialDirect(uv, base, n, view, smoothness, environmentMask,
 					specularWeight * saturate(envLightColor[li].w), offset / max(distance, 1e-4),
-					envLightColor[li].rgb * attenuation * MaterialDiagnosticSource(debugSource, li + 4),
+					envLightColor[li].rgb * attenuation * MaterialDiagnosticSource(debugSource, li + 4), 0.012,
 					splitDiffuse, linearColour, direct, directDiffuse);
 			}
 		}
