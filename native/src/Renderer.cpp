@@ -2202,11 +2202,12 @@ namespace ovl
 				for(unsigned li=0;li<static_cast<unsigned>(envConstants.control[1]);++li) {
 					const auto& p=envConstants.lightPosition[li];
 					const float distance=std::sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]);
-					const float attenuation=EnvironmentFalloff(distance,p[3],LightVector{envConstants.lightFalloff[li][0],envConstants.lightFalloff[li][1],envConstants.lightFalloff[li][2]});
+					const bool box=envConstants.lightFalloff[li][3]>.5f;
+					const float attenuation=box ? 1.f : EnvironmentFalloff(distance,p[3],LightVector{envConstants.lightFalloff[li][0],envConstants.lightFalloff[li][1],envConstants.lightFalloff[li][2]});
 					const float inv=distance>1e-4f ? 1.f/distance : 0.f;
-					REX::INFO("material local {}: id={:X} towardView=({:.5f},{:.5f},{:.5f}) distance={:.2f} attenuation={:.6f} irradianceProxy=({:.6f},{:.6f},{:.6f}) NfrontDotL={:.5f} (probe, not sampled pixel/engine shadow visibility)",
+					REX::INFO("material local {}: id={:X} towardView=({:.5f},{:.5f},{:.5f}) distance={:.2f} attenuation={:.6f} irradianceProxy=({:.6f},{:.6f},{:.6f}) NfrontDotL={:.5f} kind={} (probe, not sampled pixel/engine shadow visibility)",
 						li,_environmentLighting.lights[li].diagnosticID,p[0]*inv,p[1]*inv,p[2]*inv,distance,attenuation,
-						envConstants.lightColor[li][0]*attenuation,envConstants.lightColor[li][1]*attenuation,envConstants.lightColor[li][2]*attenuation,std::max(p[2]*inv,0.f));
+						envConstants.lightColor[li][0]*attenuation,envConstants.lightColor[li][1]*attenuation,envConstants.lightColor[li][2]*attenuation,std::max(p[2]*inv,0.f),box ? "box-eye-weighted" : "point");
 				}
 			}
 			const bool startupMaterialAudit=!isGlass && layer.normalMap && _loggedMaterialDraws<4;

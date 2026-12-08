@@ -166,10 +166,11 @@ namespace
 		{
 			return ovl::ReadEnvironmentFrame([this](const void* b, std::size_t o, void* v, std::size_t n) { return memory.Read(b, o, v, n); }, types, frame, 100.0, true, true);
 		}
-		ovl::EnvironmentLightingSample WithLights(const ovl::EnvironmentLightingSample& base) const
+		ovl::EnvironmentLightingSample WithLights(const ovl::EnvironmentLightingSample& base,
+			const ovl::EnvironmentRoomContext& room={},bool boxLayoutVerified=false) const
 		{
 			auto sample = base;
-			ovl::ReadEnvironmentLights([this](const void* b, std::size_t o, void* v, std::size_t n) { return memory.Read(b, o, v, n); }, reinterpret_cast<const void*>(scene), types, sample);
+			ovl::ReadEnvironmentLights([this](const void* b, std::size_t o, void* v, std::size_t n) { return memory.Read(b, o, v, n); }, reinterpret_cast<const void*>(scene), types, sample, room,boxLayoutVerified);
 			return sample;
 		}
 	};
@@ -341,6 +342,81 @@ int main()
 		bool byte;
 		std::uint32_t block; // 0 scene, 1 bsLight, 2 niLight
 	};
+	{
+		Fixture f;
+		auto& m=f.memory;
+		const auto culler=m.Allocate(0x160), entry=m.Allocate(0x148), graph=m.Allocate(0xc8),
+			room=m.Allocate(8), other=m.Allocate(8), list=m.Allocate(16);
+		constexpr std::uintptr_t entryVt=41, graphVt=42, roomVt=43;
+		m.Write(culler,0x18,f.camera);m.Write(culler,0x150,entry);m.Write(f.scene,0x238,graph);
+		m.Write(entry,0,entryVt);m.Write(entry,0x10,graph);m.Write(entry,0x30,room);
+		m.Write(entry,0x140,12u);m.Write(graph,0,graphVt);m.Write(graph,0xc0,12u);m.Write(room,0,roomVt);
+		const auto read=[&](const void* p,std::size_t o,void* out,std::size_t n){return m.Read(p,o,out,n);};
+		const auto context=[&]{return ReadEnvironmentRoom(read,reinterpret_cast<const void*>(culler),
+			f.scene,f.camera,70,entryVt,graphVt,roomVt);};
+		const auto selection=context();
+		Check(selection.room==room && selection.graph==graph,"stock cull root and graph resolved");
+		m.Write(culler,0x18,other);Check(!context().room,"secondary camera excluded");m.Write(culler,0x18,f.camera);
+		m.Write(entry,0x140,13u);Check(!context().room,"stale portal graph generation excluded");m.Write(entry,0x140,12u);
+		m.Write(f.scene,0x238,other);Check(!context().room,"previous graph excluded even with matching world ID");
+		m.Write(f.scene,0x238,graph);
+		m.Write(entry,0x30,std::uintptr_t{});Check(!context().room,"missing root does not imply a room");
+		m.Write(entry,0x30,room);
+
+		auto base=f.Frame();base.camera.outdoors=false;base.engineFrame=70;base.sceneIdentity=f.scene;
+		const auto light=f.bsLight;
+		m.Write(light,0x138,graph);m.Write(light,0xf0,list);m.Write(light,0xf8,2u);
+		m.Write(light,0x100,2u);m.Write(light,0x118,1u);m.Write(light,0x173,static_cast<unsigned char>(1));
+		m.Write(list,0,other);m.Write(list,8,room);
+		Check(f.WithLights(base).lightCount==0,"default leaves scoped lighting off");
+		Check(f.WithLights(base,selection).lightCount==1,"same-frame explicit room match reaches point-light selector");
+		auto stale=selection;--stale.engineFrame;
+		Check(f.WithLights(base,stale).lightCount==0,"prior frame room excluded");
+		stale=selection;stale.scene=other;
+		Check(f.WithLights(base,stale).lightCount==0,"prior scene room excluded");
+		stale=selection;stale.camera=other;
+		Check(f.WithLights(base,stale).lightCount==0,"other camera room excluded");
+		m.Write(light,0x138,other);Check(f.WithLights(base,selection).lightCount==0,"other light graph excluded");
+		m.Write(light,0x138,graph);
+		m.Write(light,0xf8,1u);Check(f.WithLights(base,selection).lightCount==0,"malformed room count excluded");
+		m.Write(light,0xf8,2u);
+		m.Write(list,8,other);Check(f.WithLights(base,selection).lightCount==0,"nearby other-room lamp excluded");
+		m.Write(light,0x100,0u);Check(f.WithLights(base,selection).lightCount==0,"portal-only light excluded");
+
+		// Rotated asymmetric shape: the short box axis is in world Y, not world X.
+		m.Write(list,8,room);m.Write(light,0x100,2u);m.Write(light,0x180,5u);
+		m.Write(light,0x60,LightVector{0,1,0});m.Write(light,0x70,LightVector{-1,0,0});
+		m.Write(light,0x80,LightVector{0,0,1});m.Write(light,0xa0,LightVector{0,0,0});
+		m.Write(light,0xac,LightVector{10,80,40});base.eye={40,0,0};
+		const auto box=f.WithLights(base,selection,true);
+		Check(box.lightCount==1 && box.lights[0].eyeWeightedBox && box.lights[0].roomScoped &&
+			box.lights[0].color[0]>0 && box.lights[0].specular==1,"same-room box preserves source specular flag");
+		m.Write(light,0x178,static_cast<unsigned char>(0));
+		Check(f.WithLights(base,selection,true).lights[0].specular==0,"diffuse-only box stays diffuse-only");
+		m.Write(light,0x178,static_cast<unsigned char>(1));
+		m.Write(f.niLight,0x12c,LightVector{2,1,.5f});m.Write(f.niLight,0x144,2.f);
+		const auto brightBox=f.WithLights(base,selection,true);
+		m.Write(f.niLight,0x144,4.f);
+		const auto brighterBox=f.WithLights(base,selection,true);
+		Check(brightBox.lightCount==1 && brighterBox.lightCount==1 && brightBox.lights[0].color[0]>4.f,
+			"bright box does not inherit legacy point clamp");
+		CheckNear(brighterBox.lights[0].color[0],2.f*brightBox.lights[0].color[0],1e-5f,
+			"doubling bright box dimmer doubles weighted input");
+		ShaderEnvironmentConstants packedBox{};
+		Check(BuildEnvironmentConstants(brighterBox,100.05,brighterBox.frame,1.f,false,packedBox) &&
+			packedBox.lightFalloff[0][3]==1.f && packedBox.lightColor[0][0]==brighterBox.lights[0].color[0],
+			"shader receives unclamped box strength and box lane flag");
+		auto malformedBox=brighterBox;malformedBox.lights[0].color[0]=kEnvironmentBoxInputBound+1.f;
+		Check(!BuildEnvironmentConstants(malformedBox,100.05,malformedBox.frame,1.f,false,packedBox),
+			"malformed box colour is rejected, not clamped");
+		Check(f.WithLights(base,selection).lightCount==0 && f.WithLights(base,{},true).lightCount==0,
+			"box requires verified layout and current room");
+		base.eye={0,11,0};Check(f.WithLights(base,selection,true).lightCount==0,"outside rotated box but inside radius excluded");
+		base.eye={40,9.5f,0};
+		CheckNear(EnvironmentBoxEyeWeight(read,reinterpret_cast<const void*>(light),base.eye),.5f,1e-5f,"inward edge fade");
+		m.Write(light,0x70,LightVector{0,1,0});
+		Check(f.WithLights(base,selection,true).lightCount==0,"malformed box frame excluded");
+	}
 	const LightCase cases[]{
 		{ "cone shape excluded", 0x180, 6, false, 1 },
 		{ "box shape excluded", 0x180, 5, false, 1 },

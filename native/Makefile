@@ -109,6 +109,8 @@ $(BUILD)/commonlibf4.lib: $(LIB_OBJS)
 # guards and renderer mutexes unwind on SEH, not only on C++ exceptions.
 $(PLUGIN_OBJS): CXXFLAGS := $(subst /EHsc,/EHa,$(CXXFLAGS))
 
+$(PLUGIN_OBJDIR)/src/EngineLighting.obj: src/RoomLighting.inl
+
 $(PLUGIN_OBJDIR)/src/%.obj: src/%.cpp $(VERSION_H) $(PLUGIN_HEADERS) Makefile
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) /c $< /Fo$@

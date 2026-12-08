@@ -18,11 +18,15 @@ namespace ovl {
 
 inline constexpr unsigned kEnvironmentLights=4;
 inline constexpr float kEnvironmentAmbientDecode=2.2f;
+// Validated box inputs are at most 16^2.2 * 8 < 4096 before attenuation.
+// This is a reject-only packing guard, not a brightness clamp.
+inline constexpr float kEnvironmentBoxInputBound=4096.f;
 
 struct EnvironmentPointLight {
 	LightVector position{}, color{}, falloff{0,1,2}; // world pos; linear rgb; x=constant,y=scalar,z=exponent
 	float radius{}, specular{};
 	std::uint64_t diagnosticID{}; // opaque candidate identity; never dereferenced
+	bool roomScoped{}, eyeWeightedBox{}; // box RGB already includes eye-space range and volume weights
 };
 
 struct EnvironmentLightingSample {
@@ -33,12 +37,13 @@ struct EnvironmentLightingSample {
 	float ambient[3][4]{};
 	std::array<EnvironmentPointLight,kEnvironmentLights> lights{};
 	std::uint32_t frame{}, engineFrame{}, lightCount{}, scanned{}, rejected{}, eligible{};
+	std::uintptr_t sceneIdentity{}; // opaque; validated by the frame reader
 	// Invalid data, shape, inactive, room/portal/strict scope, source flags,
 	// negligible influence. Counts cover this candidate list, not all lights.
 	std::array<std::uint32_t,6> lightRejected{};
 	std::uint32_t validationReads{},validationQueries{},validationHits{};
 	double timestamp{};
-	bool valid{}, sunValid{}, localsValid{};
+	bool valid{}, sunValid{}, localsValid{}, roomContextUsed{};
 	const char* status{"unavailable"};
 	bool Fresh(double now,std::uint32_t currentFrame) const {
 		const double age=now-timestamp;
@@ -54,7 +59,7 @@ struct ShaderEnvironmentConstants {
 	float sunDirection[4]{}, sunColor[4]{};
 	float lightPosition[kEnvironmentLights][4]{}; // view-space xyz, radius w
 	float lightColor[kEnvironmentLights][4]{};    // linear rgb, specular weight w
-	float lightFalloff[kEnvironmentLights][4]{};  // native x/y/z falloff terms
+	float lightFalloff[kEnvironmentLights][4]{};  // native xyz; w indicates box RGB is already weighted at the eye
 	float control[4]{};                           // enabled, count, sun, specular-from-G
 	float ambientGain[4]{};                       // bounded additive ambient scale
 };
@@ -128,7 +133,8 @@ inline bool BuildEnvironmentConstants(const EnvironmentLightingSample& sample,do
 		for(unsigned i=0;i<sample.lightCount;++i) {
 			const auto& light=sample.lights[i];
 			if(!FiniteRange(light.position.data(),3,-1e7f,1e7f) ||
-				!FiniteRange(light.color.data(),3,-4,4) ||
+				!(light.eyeWeightedBox ? FiniteRange(light.color.data(),3,0,kEnvironmentBoxInputBound) :
+					FiniteRange(light.color.data(),3,-4,4)) ||
 				!FiniteRange(light.falloff.data(),3,0,64) ||
 				!std::isfinite(light.radius) || light.radius<=0 || light.radius>1e6 ||
 				!std::isfinite(light.specular) || light.specular<0 || light.specular>1)return false;
@@ -142,6 +148,7 @@ inline bool BuildEnvironmentConstants(const EnvironmentLightingSample& sample,do
 			}
 			out.lightPosition[i][3]=light.radius;
 			out.lightColor[i][3]=light.specular;
+			out.lightFalloff[i][3]=light.eyeWeightedBox ? 1.f : 0.f;
 		}
 	}
 	out.control[0]=1;
@@ -213,15 +220,85 @@ bool ReadEnvironmentSun(Read&& read,const void* sky,EngineLightTypes types,Envir
 // Ordinary unshadowed, unscoped point lights only. Cone/box/hemisphere shapes,
 // shadow lists, portal/room-restricted lights and faded-out or culled entries
 // are skipped explicitly: they cannot be made correct by a distance term.
+// Frame-local identities only: the native caller must obtain these from
+// the stock main-camera cull, not from a visible-room list or a shadow view.
+struct EnvironmentRoomContext {
+	std::uintptr_t scene{}, camera{}, graph{}, room{};
+	std::uint32_t engineFrame{};
+};
+
+template<class Read>
+EnvironmentRoomContext ReadEnvironmentRoom(Read&& read,const void* culler,
+	std::uintptr_t scene,std::uintptr_t mainCamera,std::uint32_t engineFrame,
+	std::uintptr_t entryVtable,std::uintptr_t graphVtable,std::uintptr_t roomVtable) noexcept {
+	if(!culler || !scene || !mainCamera || !entryVtable || !graphVtable || !roomVtable)return {};
+	std::uintptr_t camera{}, entry{}, sceneGraph{}, graph{}, room{}, vt{};
+	std::uint32_t entryWorld{}, graphWorld{};
+	if(!read(culler,0x18,&camera,8) || camera!=mainCamera ||
+		!read(culler,0x150,&entry,8) || !entry ||
+		!read(reinterpret_cast<const void*>(scene),0x238,&sceneGraph,8) || !sceneGraph)return {};
+	const auto* e=reinterpret_cast<const void*>(entry);
+	if(!read(e,0,&vt,8) || vt!=entryVtable || !read(e,0x10,&graph,8) || graph!=sceneGraph ||
+		!read(e,0x30,&room,8) || !room || !read(e,0x140,&entryWorld,4))return {};
+	const auto* g=reinterpret_cast<const void*>(graph);
+	if(!read(g,0,&vt,8) || vt!=graphVtable || !read(g,0xc0,&graphWorld,4) || graphWorld!=entryWorld ||
+		!read(reinterpret_cast<const void*>(room),0,&vt,8) || vt!=roomVtable)return {};
+	return {scene,camera,graph,room,engineFrame};
+}
+
+// Only call with stable room arrays; the runtime synchronization has to be
+// established before supplying a context to the production scanner.
+template<class Read>
+bool EnvironmentLightListsRoom(Read&& read,const void* light,std::uint32_t rooms,
+	const EnvironmentRoomContext& context) noexcept {
+	if(!context.graph || !context.room || !rooms || rooms>256)return false;
+	std::uint32_t capacity{};
+	std::uintptr_t graph{}, data{};
+	if(!read(light,0x138,&graph,8) || graph!=context.graph ||
+		!read(light,0xf0,&data,8) || !data ||
+		!read(light,0xf8,&capacity,4) || rooms>capacity)return false;
+	// Read the entire bounded list: a partial/unreadable list is not proof.
+	std::array<std::uintptr_t,256> entries;
+	if(!read(reinterpret_cast<const void*>(data),0,entries.data(),rooms*sizeof(entries[0])))return false;
+	for(std::uint32_t i=0;i<rooms;++i)if(entries[i]==context.room)return true;
+	return false;
+}
+
+// Stock BSLight::GetLuminanceAtPoint (1.11.240 AL 2318428): rows at
+// 0x60/70/80 transform eye minus box centre, then test signed half extents.
+// Ramp only the inner 10% at a face; never expand the volume.
+template<class Read>
+float EnvironmentBoxEyeWeight(Read&& read,const void* light,const LightVector& eye) noexcept {
+	LightVector center{}, half{}, axes[3]{};
+	if(!FiniteRange(eye.data(),3,-1e7f,1e7f) ||
+		!read(light,0xa0,center.data(),12) || !FiniteRange(center.data(),3,-1e7f,1e7f) ||
+		!read(light,0xac,half.data(),12) || !FiniteRange(half.data(),3,0.01f,1e6f))return 0;
+	const auto dot=[](const LightVector& a,const LightVector& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
+	const LightVector delta{eye[0]-center[0],eye[1]-center[1],eye[2]-center[2]};
+	float edge=0;
+	for(unsigned i=0;i<3;++i) {
+		if(!read(light,0x60+i*0x10,axes[i].data(),12) || !FiniteRange(axes[i].data(),3,-1.01f,1.01f) ||
+			std::abs(dot(axes[i],axes[i])-1.f)>0.01f)return 0;
+		for(unsigned j=0;j<i;++j)if(std::abs(dot(axes[i],axes[j]))>0.01f)return 0;
+		edge=std::max(edge,std::abs(dot(delta,axes[i]))/half[i]);
+	}
+	const float x=std::clamp((1.f-edge)*10.f,0.f,1.f);
+	return x*x*(3.f-2.f*x);
+}
+
 template<class Read>
 void ReadEnvironmentLights(Read&& read,const void* node,EngineLightTypes types,
-	EnvironmentLightingSample& s) noexcept {
+	EnvironmentLightingSample& s, const EnvironmentRoomContext& room={},bool boxLayoutVerified=false) noexcept {
 	std::uintptr_t data{};
 	std::uint32_t capacity{}, count{};
 	std::uintptr_t vt{};
 	if(!read(node,0,&vt,8) || vt!=types.sceneNode)return;
 	if(!read(node,0x158,&data,8) || !read(node,0x160,&capacity,4) || !read(node,0x168,&count,4))return;
 	if(count>1024 || count>capacity || (count && !data))return;
+	const bool roomCurrent=s.valid && s.camera.valid && !s.camera.outdoors && room.scene && room.camera && room.room && room.graph &&
+		room.scene==reinterpret_cast<std::uintptr_t>(node) && room.scene==s.sceneIdentity &&
+		room.camera==types.camera && room.engineFrame==s.engineFrame;
+	s.roomContextUsed=roomCurrent;
 	std::array<float,kEnvironmentLights> scores{};
 	const auto reject=[&](unsigned reason){++s.rejected;++s.lightRejected[reason];};
 	for(std::uint32_t i=0;i<count;++i) {
@@ -235,14 +312,19 @@ void ReadEnvironmentLights(Read&& read,const void* node,EngineLightTypes types,
 		std::uint32_t rooms{}, portals{};
 		unsigned char strict{};
 		if(!read(reinterpret_cast<void*>(light),0x180,&shape,4)) {reject(0);continue;}
-		if(shape!=2) {reject(1);continue;}
+		const bool box=shape==5 && boxLayoutVerified;
+		if(shape!=2 && !box) {reject(1);continue;}
 		if(!read(reinterpret_cast<void*>(light),0x18,&cull,4) ||
 			!read(reinterpret_cast<void*>(light),0x10,&fade,4) || !std::isfinite(fade) || fade>1) {reject(0);continue;}
 		if(cull==255 || fade<=0) {reject(2);continue;}
 		if(!read(reinterpret_cast<void*>(light),0x100,&rooms,4) ||
 			!read(reinterpret_cast<void*>(light),0x118,&portals,4) ||
 			!read(reinterpret_cast<void*>(light),0x173,&strict,1)) {reject(0);continue;}
-		if(rooms || portals || strict) {reject(3);continue;}
+		const bool roomScoped=rooms || portals || strict;
+		if((roomScoped || box) &&
+			(!roomCurrent || !EnvironmentLightListsRoom(read,reinterpret_cast<const void*>(light),rooms,room))) {
+			reject(3);continue;
+		}
 		unsigned char specular{};
 		std::uintptr_t source{};
 		if(!read(reinterpret_cast<void*>(light),0x178,&specular,1) || specular>1 ||
@@ -250,7 +332,7 @@ void ReadEnvironmentLights(Read&& read,const void* node,EngineLightTypes types,
 		std::uintptr_t sourceVt{};
 		if(!read(reinterpret_cast<void*>(source),0,&sourceVt,8) ||
 			(sourceVt!=types.source && sourceVt!=types.sourcePoint)) {reject(0);continue;}
-		EnvironmentPointLight p{};p.diagnosticID=static_cast<std::uint64_t>(light);
+		EnvironmentPointLight p{};p.diagnosticID=static_cast<std::uint64_t>(light);p.roomScoped=roomScoped;
 		std::uint32_t flags{};
 		float raw[3]{}, dimmer{};
 		if(!read(reinterpret_cast<void*>(source),0x108,&flags,4)) {reject(0);continue;}
@@ -264,11 +346,23 @@ void ReadEnvironmentLights(Read&& read,const void* node,EngineLightTypes types,
 		for(int c=0;c<3;++c) {
 			const float delta=p.position[c]-s.eye[c];
 			distance2+=delta*delta;
-			p.color[c]=DecodeEngineLight(raw[c],dimmer*fade);
+			// Boxes preserve positive decoded strength; only ordinary point
+			// lanes use the legacy colour clamp. Inputs were range-checked above.
+			p.color[c]=box ? std::pow(std::max(0.f,raw[c]),kEnvironmentAmbientDecode)*dimmer*fade :
+				DecodeEngineLight(raw[c],dimmer*fade);
 			brightness=std::max(brightness,std::abs(p.color[c]));
 		}
 		p.specular=static_cast<float>(specular);
-		const float score=brightness*EnvironmentFalloff(std::sqrt(distance2),p.radius,p.falloff);
+		const float radial=EnvironmentFalloff(std::sqrt(distance2),p.radius,p.falloff);
+		float score=brightness*radial;
+		if(box) {
+			// Bake geometry/attenuation once at the eye. Use the same material
+			// response and source specular flag as ordinary point lights.
+			const float weight=radial*EnvironmentBoxEyeWeight(read,reinterpret_cast<const void*>(light),s.eye);
+			p.eyeWeightedBox=true;
+			for(float& c:p.color)c*=weight;
+			score=brightness*weight;
+		}
 		if(!std::isfinite(score) || score<=1e-5f) {reject(5);continue;}
 		++s.eligible;
 		unsigned slot=0;

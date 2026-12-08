@@ -1003,13 +1003,19 @@ float4 PSMain(VSOut i) : SV_TARGET
 				if (li >= (uint)envControl.y) break;
 				float3 offset = envLightPosition[li].xyz;
 				float distance = length(offset);
-				float radius = max(envLightPosition[li].w, 1e-3);
-				if (distance >= radius) continue;
-				float x = saturate(distance / radius);
-				float shaped = saturate(envLightFalloff[li].x
-					+ envLightFalloff[li].y * pow(x, max(envLightFalloff[li].z, 0.0)));
-				float attenuation = pow(1.0 - shaped, 2.2);
-				if (attenuation <= 0.0) continue;
+				float attenuation = 1.0;
+				if (envLightFalloff[li].w > 0.5) {
+					// Box RGB already has the radial and volume weights at the eye.
+					if (distance <= 1e-4) continue;
+				} else {
+					float radius = max(envLightPosition[li].w, 1e-3);
+					if (distance >= radius) continue;
+					float x = saturate(distance / radius);
+					float shaped = saturate(envLightFalloff[li].x
+						+ envLightFalloff[li].y * pow(x, max(envLightFalloff[li].z, 0.0)));
+					attenuation = pow(1.0 - shaped, 2.2);
+					if (attenuation <= 0.0) continue;
+				}
 				AccumulateMaterialDirect(uv, base, n, view, smoothness, environmentMask,
 					specularWeight * saturate(envLightColor[li].w), offset / max(distance, 1e-4),
 					envLightColor[li].rgb * attenuation * MaterialDiagnosticSource(debugSource, li + 4),

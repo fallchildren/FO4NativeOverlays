@@ -21,6 +21,9 @@ const char* EngineLightingLayoutReason() noexcept { return "compiled-out-materia
 #endif
 
 #include <windows.h>
+#if !defined(NATIVE_OVERLAYS_ENGINE_CAPTURE_TESTS)
+#include <MinHook.h>
+#endif
 #include "ReadRegionCache.h"
 #include "Settings.h"
 
@@ -222,6 +225,10 @@ namespace ovl
 			bool _held{};
 		};
 
+#if !defined(NATIVE_OVERLAYS_ENGINE_CAPTURE_TESTS)
+#include "RoomLighting.inl"
+#endif
+
 		EngineLightTypes ResolveTypes()
 		{
 #if defined(NATIVE_OVERLAYS_ENGINE_CAPTURE_TESTS)
@@ -319,8 +326,11 @@ namespace ovl
 				else {
 #if defined(NATIVE_OVERLAYS_ENGINE_CAPTURE_TESTS)
 					TestEngineAfterLock();
-#endif
 					ReadEnvironmentLights(SafeRead,node,types,sample);
+#else
+					sample.sceneIdentity=types.scene;
+					ReadEnvironmentLights(SafeRead,node,types,sample,CurrentLightingRoom(sample,types),roomBoxLayoutVerified);
+#endif
 					if(sample.localsValid)sample.status=sample.sunValid ? "active" : "ambient-locals";
 				}
 			}
@@ -331,7 +341,7 @@ namespace ovl
 				!SafeRead(reinterpret_cast<void*>(types.state),0,&currentScene,8) ||
 				currentFrame!=sample.engineFrame || currentScene!=types.scene) {
 				sample={};sample.frame=frame;sample.timestamp=Now();sample.status="frame-scene-changed";
-			}
+			} else sample.sceneIdentity=currentScene;
 			return sample;
 		}
 	}
@@ -349,6 +359,10 @@ namespace ovl
 			layoutReason = reason;
 #if !defined(NATIVE_OVERLAYS_ENGINE_CAPTURE_TESTS)
 			REX::INFO("engine lighting capture {} (layout {})", layoutOk ? "enabled" : "rejected", layoutReason);
+			if(layoutOk) {
+				static std::once_flag roomLightingStartup;
+				std::call_once(roomLightingStartup,[] { try {InstallRoomLightingObserver();} catch(...) {} });
+			}
 #endif
 		} else {
 #if !defined(NATIVE_OVERLAYS_ENGINE_CAPTURE_TESTS)
