@@ -4,6 +4,7 @@
 // enforces bounds. They are not engine reads, GPU reads or gameplay evidence;
 // they only prove that documented offsets, validation and mutants behave.
 #include "../native/src/EngineLighting.h"
+#include "../native/src/OutdoorSunFrame.h"
 
 #include <cmath>
 #include <cstdio>
@@ -192,6 +193,40 @@ int main()
 	Check(EnvironmentFalloff(5.0f, 10.0f, LightVector{ 0.5f, 0.0f, 1.0f }) <
 			  EnvironmentFalloff(5.0f, 10.0f), "native constant term attenuates");
 
+	// --- outdoor sun render-pass handoff ------------------------------------
+	{
+		OutdoorSunFrame key{42,1,2,3,{10,20,30},{{{1,0,0},{0,1,0},{0,0,1}}}};
+		OutdoorSunLatch sun;
+		Check(!sun.Take(key),"outdoor sun never consumes an unobserved draw");
+		Check(sun.Begin(key),"outdoor sun accepts one source draw");
+		sun.Publish();
+		Check(sun.Take(key) && !sun.Take(key),"matching visibility can be consumed only once");
+		Check(!sun.Begin(key),"a second source draw in the frame is not accepted");
+		sun.Publish();Check(!sun.Take(key),"an ambiguous source cannot publish");
+		auto mismatch=[&](auto mutate) {
+			OutdoorSunLatch fresh;fresh.Begin(key);fresh.Publish();auto other=key;mutate(other);
+			return !fresh.Take(other) && !fresh.Take(key);
+		};
+		Check(mismatch([](auto& k){++k.frame;}),"outdoor sun rejects stale engine frames");
+		Check(mismatch([](auto& k){++k.scene;}),"outdoor sun rejects a world-scene transition");
+		Check(mismatch([](auto& k){++k.camera;}),"outdoor sun rejects another camera at the same pose");
+		Check(mismatch([](auto& k){++k.sun;}),"outdoor sun rejects another light source");
+		Check(mismatch([](auto& k){++k.eye[0];}),"outdoor sun rejects a changed eye position");
+		Check(mismatch([](auto& k){k.rows[0]={0,1,0};}),"outdoor sun rejects a changed view direction");
+		Check(sun.Begin(OutdoorSunFrame{43,key.scene,key.camera,key.sun,key.eye,key.rows}),"new frame can recover after a rejection");
+		sun.Discard();Check(!sun.Take(key),"reset/discard leaves no consumable visibility");
+		float m[4][4]{{.01f,0,0,0},{0,.01f,0,0},{0,0,.01f,0},{.25f,.2f,.1f,1.f}};
+		LightVector uvz{};
+		Check(ProjectOutdoorSunAnchor(key,m,uvz),"world eye is projected into the near cascade");
+		CheckNear(uvz[0],.47f,1e-6f,"near anchor uses twelve units along camera forward");
+		m[3][0]=1.f;
+		Check(!ProjectOutdoorSunAnchor(key,m,uvz),"out-of-cascade coordinate is rejected, not clamped");
+		m[3][0]=.25f;m[3][3]=.5f;
+		Check(!ProjectOutdoorSunAnchor(key,m,uvz),"unexpected projective matrix is rejected");
+		m[3][3]=1.f;m[1][1]=std::nanf("");
+		Check(!ProjectOutdoorSunAnchor(key,m,uvz),"non-finite shadow coordinate is rejected");
+	}
+
 	// --- full frame ---------------------------------------------------------
 	Fixture fixture;
 	fixture.memory.Write(fixture.state,0,fixture.scene);
@@ -210,7 +245,7 @@ int main()
 		unsupported.memory.blocks[unsupported.camera].resize(0x100);
 		const auto shortCamera=unsupported.Frame();Check(shortCamera.valid && !shortCamera.projection.valid,"unreadable projection retains safe lighting capture");
 	}
-	Check(frame.sunValid, "sun read");
+	Check(frame.sunValid && frame.sunIdentity && frame.cameraIdentity==fixture.camera,"sun read with matching camera and light identities");
 	CheckNear(frame.sunColor[0], DecodeEngineLight(0.5f, 2.0f), 1e-6f, "sun colour decoded with dimmer");
 	// Column c of the rotation, times scale, plus that channel's translation.
 	CheckNear(frame.ambient[0][2], 0.5f, 1e-6f, "ambient row0 z scaled");

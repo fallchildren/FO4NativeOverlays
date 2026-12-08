@@ -37,7 +37,7 @@ struct EnvironmentLightingSample {
 	float ambient[3][4]{};
 	std::array<EnvironmentPointLight,kEnvironmentLights> lights{};
 	std::uint32_t frame{}, engineFrame{}, lightCount{}, scanned{}, rejected{}, eligible{};
-	std::uintptr_t sceneIdentity{}; // opaque; validated by the frame reader
+	std::uintptr_t sceneIdentity{}, cameraIdentity{}, sunIdentity{}; // frame-local; never dereferenced by the compositor
 	// Invalid data, shape, inactive, room/portal/strict scope, source flags,
 	// negligible influence. Counts cover this candidate list, not all lights.
 	std::array<std::uint32_t,6> lightRejected{};
@@ -56,7 +56,7 @@ struct EnvironmentLightingSample {
 struct ShaderEnvironmentConstants {
 	float ambient[3][4]{};
 	float viewToWorld[3][4]{};  // right, up, toward viewer (camera rows 2/1/-0)
-	float sunDirection[4]{}, sunColor[4]{};
+	float sunDirection[4]{}, sunColor[4]{}; // sunColor.w: matching GPU outdoor visibility is bound
 	float lightPosition[kEnvironmentLights][4]{}; // view-space xyz, radius w
 	float lightColor[kEnvironmentLights][4]{};    // linear rgb, specular weight w
 	float lightFalloff[kEnvironmentLights][4]{};  // native xyz; w indicates box RGB is already weighted at the eye
@@ -213,6 +213,7 @@ bool ReadEnvironmentSun(Read&& read,const void* sky,EngineLightTypes types,Envir
 	if(!read(reinterpret_cast<void*>(light),0x12c,encoded,12) || !FiniteRange(encoded,3,0,16))return false;
 	if(!read(reinterpret_cast<void*>(light),0x144,&dimmer,4) || !std::isfinite(dimmer) || dimmer<0 || dimmer>8)return false;
 	for(int c=0;c<3;++c)s.sunColor[c]=DecodeEngineLight(encoded[c],dimmer);
+	s.sunIdentity=light;
 	s.sunValid=true;
 	return true;
 }
@@ -388,6 +389,7 @@ EnvironmentLightingSample ReadEnvironmentFrame(Read&& read,EngineLightTypes type
 		types.cameraVtable,now,outdoors,true);
 	if(!s.camera.valid) {s.status="camera-unavailable";return s;}
 	const void* camera=reinterpret_cast<const void*>(types.camera);
+	s.cameraIdentity=types.camera;
 	if(!read(camera,0xa0,s.eye.data(),12) || !FiniteRange(s.eye.data(),3,-1e7f,1e7f)) {s.status="invalid-eye";return s;}
 	// NiCamera::worldToCam (0x120, CommonLib's verified NiCamera layout).
 	// Do not reject valid lighting if projection is unavailable or unsupported.

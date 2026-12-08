@@ -143,6 +143,7 @@ Texture2D    layer  : register(t0);
 Texture2D    normalMap : register(t1); // glass: Toadstorm droplets data; other layers: normal map
 Texture2D    sceneColour : register(t3); // private copy of current pre-HUD composition
 Texture2D    nightVisionEmission : register(t5); // owner-local masked NV field, mip6=2x1
+StructuredBuffer<float> outdoorSunVisibility : register(t6); // same-frame scalar from the stock sun pass
 TextureCube  steelEnvironment : register(t4); // optional shared linear HDR cube, mean luminance 1
 Texture2D    materialMap : register(t2); // glass: rivulets; material: specular strength/smoothness/environment mask/ambient visibility
 SamplerState sample : register(s0);
@@ -1006,7 +1007,8 @@ float4 PSMain(VSOut i) : SV_TARGET
 		if (envControl.x > 0.5) {
 			if (envControl.z > 0.5)
 				AccumulateMaterialDirect(uv, base, n, view, smoothness, environmentMask, specularWeight,
-					normalize(envSunDirection.xyz), envSunColor.rgb * MaterialDiagnosticSource(debugSource, 3), 0.0,
+					normalize(envSunDirection.xyz), envSunColor.rgb * MaterialDiagnosticSource(debugSource, 3) *
+					(envSunColor.w > 0.5 ? outdoorSunVisibility[0] : 1.0), 0.0,
 					splitDiffuse, linearColour, direct, directDiffuse);
 			[unroll] for (uint li = 0; li < 4; ++li) {
 				if (li >= (uint)envControl.y) break;

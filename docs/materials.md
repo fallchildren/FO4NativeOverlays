@@ -40,6 +40,16 @@ Unknown room context excludes room-scoped lights rather than admitting every
 room visible through a portal. Full world/helmet occlusion is not reconstructed.
 Camera and per-layer view rays affect response; see [projection](view-projection.md).
 
+On verified Fallout 4 1.11.240 outdoor frames, the direct sun also uses the
+stock near shadow cascade. A single GPU sample near the eye is shared by the
+visor materials. It is taken during the sun draw, before that depth target can
+change, and consumed only by the matching scene, camera, light and frame.
+This dims the direct sun highlights and diffuse light together, without
+changing ambient, local lights, glass or the game's own shadows. It is a
+visor-wide visibility estimate, not a projected world-shadow edge on each
+pixel. Unsupported shadow layouts and missing or ambiguous samples keep the
+previous sun response; there is no delayed shadow carried between scenes.
+
 A small angular spread softens the visor’s authored self-shadow edges from
 engine local lights. Height-field visibility affects direct lighting only; see
 [height shadows](height-shadows.md). Glass retains its separate optical path.

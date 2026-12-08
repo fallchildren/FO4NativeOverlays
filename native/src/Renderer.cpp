@@ -5,6 +5,7 @@
 //   3. Windows/D3D headers
 //   4. the C++ standard library
 #include "Renderer.h"
+#include "OutdoorSun.h"
 #include "RenderExtent.h"
 #include "BloodFlow.h"
 #include "BloodProbe.h"
@@ -290,6 +291,7 @@ namespace ovl
 	{
 		if (_device && _context) {
 			if (SUCCEEDED(_device->GetDeviceRemovedReason())) return true;
+			ResetOutdoorSunVisibility();
 			_device.Reset();_context.Reset();ReloadTextures(false);ResetMotion();
 		}
 		if (!_swapChain) {
@@ -1974,6 +1976,13 @@ namespace ovl
 		const double envNow=MonotonicSeconds();
 		const float clear[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 		_context->OMSetRenderTargets(1, &target, nullptr);
+		ID3D11ShaderResourceView* sunVisibility=nullptr;
+		if(!lateStockNV) {
+			sunVisibility=TakeOutdoorSunVisibility(_context.Get(),_environmentLighting,
+				_engineLighting && CurrentDrawPoint()==DrawPoint::AfterUI &&
+				_environmentLighting.Fresh(envNow,environmentCaptureFrame));
+		}
+		_context->PSSetShaderResources(6,1,&sunVisibility);
 		_context->OMSetBlendState(nullptr, clear, 0xFFFFFFFF);
 
 		const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
@@ -2182,6 +2191,7 @@ namespace ovl
 				layer.definition.lighting && !isGlass && layer.normalMap) {
 				environmentApplied=BuildEnvironmentConstants(_environmentLighting,envNow,environmentCaptureFrame,
 					_engineAmbientGain,specularAuthored,envConstants);
+				if(environmentApplied && sunVisibility && envConstants.control[2]>.5f)envConstants.sunColor[3]=1.f;
 			}
 			const float manualGain[3]{_ambient[0].value,_ambient[1].value,_ambient[2].value};
 			ConfigureMaterialLighting(constants,manualGain,overlay.ambientOverride);
@@ -2513,6 +2523,7 @@ namespace ovl
 		_nvProbe=false;_nvProbePoll=_nvProbeLog=0;_nvLastLogged={};EnableNightVisionProbe(false);
 		_engineLightingFrames=_engineLightingActive=0;_environmentLighting={};
 		ResetEngineLightingCapture();
+		ResetOutdoorSunVisibility();
 		// Do not reuse handles: saved/stale handles must not address a new object.
 	}
 
@@ -2696,6 +2707,7 @@ namespace ovl
 		_nvProbe=false;_nvProbePoll=_nvProbeLog=0;_nvLastLogged={};EnableNightVisionProbe(false);
 		_engineLightingFrames=_engineLightingActive=0;_environmentLighting={};
 		ResetEngineLightingCapture();
+		ResetOutdoorSunVisibility();
 		_breathCameraState = nullptr;
 		ResetMotion();
 		_opacityFade.Set(1);
@@ -2935,6 +2947,7 @@ namespace ovl
 		// Observe swapchain replacement before drawing, not one Present later.
 		auto* engineChain=static_cast<IDXGISwapChain*>(GetEngineSwapChain());
 		if(engineChain && engineChain!=_swapChain.Get()) {
+			ResetOutdoorSunVisibility();
 			_swapChain=engineChain;_device.Reset();_context.Reset();ResetMotion();
 		}
 		if(!EnsureDevice()){_visibilityProbe.outcome="device-unavailable";return;}
@@ -3045,6 +3058,7 @@ namespace ovl
 		// would put a second copy on top of the HUD, defeating the purpose.
 		if (CurrentDrawPoint() != DrawPoint::Present) {
 			if (_swapChain.Get() != swapChain) {
+				ResetOutdoorSunVisibility();
 				_swapChain = swapChain;
 				_device.Reset();_context.Reset();ResetMotion();
 			}
@@ -3052,6 +3066,7 @@ namespace ovl
 		}
 
 		if (_swapChain.Get() != swapChain) {
+			ResetOutdoorSunVisibility();
 			_swapChain = swapChain;
 			_device.Reset();
 			_context.Reset();
