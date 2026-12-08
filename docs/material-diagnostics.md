@@ -1,6 +1,6 @@
 # Development material-lighting diagnostics
 
-These developer views require a matching NativeOverlays 3.x DLL and shader.
+These developer views require a matching NativeOverlays 3.1.0 DLL and shader.
 No Papyrus/PEX or preset change is required to enable them. They use normal
 material ABI3 and do not change glass ABI3.
 

@@ -2,8 +2,7 @@
 
 ## Dependency and content layout
 
-Require NativeOverlays 3.x, its matching F4SE and Address Library. Recommend
-3.1.0 or later for the current room and outdoor sunlight response. The Windows
+Require NativeOverlays 3.1.0, its matching F4SE and Address Library. The Windows
 DLL also uses the current Microsoft Visual C++ v14 x64 runtime (the game/Proton
 installation may already provide it). Import the runtime's `Scripts/Source/NativeOverlays.psc` when compiling your scripts; do not
 ship another copy of the framework DLL, shader or API PEX in your mod.
@@ -44,8 +43,7 @@ other plugins, consumer files, or a separately managed NV source list.
 
 `NativeOverlays.GetVersion()` cannot safely detect a missing or older plugin.
 First call F4SE's `GetPluginVersion("NativeOverlays")`; absent returns -1.
-For the 3.x baseline, accept packed versions **>=50331648 and <67108864**.
-Use **50397184** as the lower bound if your mod requires 3.1.0 specifically.
+For the 3.1.0 baseline, accept packed versions **>=50397184 and <67108864**.
 See [version packing](api.md).
 
 The following belongs in a player `ReferenceAlias` script or an equivalent bridge
@@ -60,7 +58,7 @@ Int Handle = 0
 
 Bool Function FrameworkAvailable()
     Int version = F4SE.GetPluginVersion("NativeOverlays")
-    Return version >= 50331648 && version < 67108864
+    Return version >= 50397184 && version < 67108864
 EndFunction
 
 Event OnPlayerLoadGame()

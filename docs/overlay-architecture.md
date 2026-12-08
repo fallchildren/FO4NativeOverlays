@@ -1,6 +1,6 @@
 # Triggers and intents
 
-NativeOverlays 3.x can evaluate camera and menu rules from an overlay definition.
+NativeOverlays 3.1.0 can evaluate camera and menu rules from an overlay definition.
 The consuming mod still creates instances, chooses equipment, and recreates handles
 after load. For exact fields and supported predicates see the [overlay format](overlay-format.md#trigger).
 

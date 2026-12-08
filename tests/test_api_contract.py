@@ -75,13 +75,13 @@ class ContractTests(unittest.TestCase):
         self.assertTrue(calls)
         self.assertLessEqual(calls, set(declarations(PSC)))
         self.assertIn('F4SE.GetPluginVersion("NativeOverlays")', code)
-        self.assertIn('version >= 50331648 && version < 67108864', code)
+        self.assertIn('version >= 50397184 && version < 67108864', code)
         self.assertIn('Event OnPlayerLoadGame()', code)
 
     def test_version_gate_boundaries(self):
-        gate=lambda version: 50331648 <= version < 67108864
+        gate=lambda version: 50397184 <= version < 67108864
         for version, wanted in [(-1,False),(0,False),(65536,False),(131072,False),
-                                (16777216,False),(33554432,False),(50331647,False),(50331648,True),(50397184,True),(67108863,True),(67108864,False)]:
+                                (50331648,False),(50397183,False),(50397184,True),(67108863,True),(67108864,False)]:
             with self.subTest(version=version): self.assertEqual(gate(version), wanted)
 
     def test_version_uses_build_metadata(self):

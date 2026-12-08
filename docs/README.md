@@ -1,7 +1,6 @@
 # NativeOverlays — documentation for mod authors
 
-These pages cover NativeOverlays 3.x for independent Fallout 4 mods. Use 3.1.0
-or later for the room and outdoor sunlight response.
+These pages cover NativeOverlays 3.1.0 for independent Fallout 4 mods.
 The framework supplies rendering and native sampling; your mod supplies its
 content and gameplay policy.
 
@@ -39,7 +38,7 @@ The authoritative typed declarations are in
 
 ## Compatibility and scope
 
-3.x uses definition schema 1, settings schema 1 and material ABI 3. Check the
+3.1.0 uses definition schema 1, settings schema 1 and material ABI 3. Check the
 plugin version through F4SE before any framework call, as shown in the
 [integration guide](integration.md). A successful request is not GPU readiness.
 

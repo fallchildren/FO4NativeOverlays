@@ -2,10 +2,9 @@
 
 ## Version and support boundary
 
-**NativeOverlays 3.x** exposes the 31 functions below, uses definition and settings
+**NativeOverlays 3.1.0** exposes the 31 functions below, uses definition and settings
 schema 1, and uses material ABI 3. Use the matching
-[`NativeOverlays.psc`](../scripts/Source/NativeOverlays.psc). If a feature requires
-a later 3.x release, check that minimum version explicitly. Do not infer feature
+[`NativeOverlays.psc`](../scripts/Source/NativeOverlays.psc). Do not infer feature
 support from ignored JSON properties.
 
 `GetVersion()` is for discovery; there are no capability, API-version or
@@ -26,11 +25,11 @@ F4SE itself is a prerequisite. Its existing native function
 `F4SE.GetPluginVersion("NativeOverlays")` returns `-1` when the plugin is absent.
 It returns the **packed numeric plugin metadata version**, not our version string.
 For this plugin the layout is `(major << 24) | (minor << 16) | (patch << 4) | build`:
-3.0.0.0 is **50331648**, and 3.1.0.0 is **50397184**.
+The packed value for 3.1.0.0 is **50397184**.
 
 ```papyrus
 Int installed = F4SE.GetPluginVersion("NativeOverlays")
-If installed < 50331648 || installed >= 67108864
+If installed < 50397184 || installed >= 67108864
     Debug.Trace("[ExampleMod] NativeOverlays missing or incompatible; skip overlays")
     Return
 EndIf

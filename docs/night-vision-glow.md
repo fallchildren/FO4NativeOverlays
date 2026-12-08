@@ -1,6 +1,6 @@
 # NV-driven interior glow
 
-NativeOverlays 3.x can add colour bleed to eligible visor materials on the
+NativeOverlays 3.1.0 can add colour bleed to eligible visor materials on the
 validated stock NV path. Use a matching DLL, shader and definition. It is **illumination from an approximate near-eye emitter**, not screen bloom,
 full-artwork NV grading or physical bounced light from a reconstructed helmet.
 No Papyrus/API change or material-channel conversion is required.

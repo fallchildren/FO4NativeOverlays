@@ -1,6 +1,6 @@
 ; NativeOverlays: owned-instance public contract (31 functions).
 ; Requires F4SE. Before ANY call here, check F4SE.GetPluginVersion("NativeOverlays"):
-; supported 3.x range is >= 50331648 and < 67108864. For 3.1.0 use >= 50397184.
+; the 3.1.0 baseline is packed >= 50397184 and < 67108864.
 ; See docs/api.md and docs/integration.md.
 ; Papyrus owns equipment/menu/camera policy. No automatic-NV scripting API.
 Scriptname NativeOverlays Native Hidden
@@ -20,7 +20,7 @@ bool Function SetInstanceVisible(string asOwner, int aiHandle, bool abVisible) g
 ; Does not release or change visibility. Fade out before releasing if desired.
 bool Function FadeInstanceOpacity(string asOwner, int aiHandle, float afTarget, float afSeconds) global native
 
-; Declarative gating (3.0). The definition decides what is allowed; scripts only
+; Declarative gating. The definition decides what is allowed; scripts only
 ; report state. An undeclared key, a wrong type or an out-of-range value returns
 ; false and changes nothing, so a typo can never silently pass.
 ; Keys "hidden" and "worn" are built in and never need declaring.

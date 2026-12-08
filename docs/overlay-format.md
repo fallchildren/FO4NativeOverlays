@@ -3,7 +3,7 @@
 One JSON file per overlay, anywhere under `Data/NativeOverlays/`. Files are
 plain JSON with optional `//` line comments. Trailing commas are **not** allowed.
 
-This is the **schema-1 contract for NativeOverlays 3.x**. See the [public API/compatibility contract](api.md).
+This is the **schema-1 contract for NativeOverlays 3.1.0**. See the [public API/compatibility contract](api.md).
 Unknown top-level keys are ignored, but are not evidence that newer semantics
 are supported. Optional `"schemaVersion": 1` declares the supported schema;
 omission also means 1. Explicit unknown versions and malformed version types are
