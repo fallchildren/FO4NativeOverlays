@@ -40,16 +40,28 @@ private:
 // Eye is very close to the fitted frustum edge. Sample just ahead, but
 // never clamp outside the cascade (the shader also guards the PCF footprint).
 inline bool ProjectOutdoorSunAnchor(const OutdoorSunFrame& key,const float (&matrix)[4][4],
-    LightVector& projected) noexcept {
+    LightVector& projected,float rightOffset=0.f) noexcept {
     if(!key.Valid() || !std::isfinite(matrix[3][3]) || std::abs(matrix[3][3]-1.f)>1e-4f)return false;
     for(unsigned i=0;i<3;++i)if(!std::isfinite(matrix[i][3]) || std::abs(matrix[i][3])>1e-6f)return false;
     LightVector value{};
     for(unsigned j=0;j<3;++j) {
         double p=matrix[3][j];
-        for(unsigned i=0;i<3;++i)p+=(double(key.eye[i])+12.0*key.rows[0][i])*matrix[i][j];
+        for(unsigned i=0;i<3;++i)p+=(double(key.eye[i])+12.0*key.rows[0][i]+rightOffset*key.rows[2][i])*matrix[i][j];
         value[j]=float(p);
     }
     if(!FiniteRange(value.data(),3,0.f,1.f))return false;
     projected=value;return true;
+}
+
+// Keep center at index zero for compatibility with the scalar shader. A
+// side crossing the cascade boundary disables the span, not just one half.
+using OutdoorSunProbes=std::array<LightVector,3>;
+inline bool ProjectOutdoorSunProbes(const OutdoorSunFrame& key,const float (&matrix)[4][4],
+    OutdoorSunProbes& points) noexcept {
+    constexpr float halfSpan=11.f;
+    if(!ProjectOutdoorSunAnchor(key,matrix,points[0]))return false;
+    if(!ProjectOutdoorSunAnchor(key,matrix,points[1],-halfSpan) ||
+        !ProjectOutdoorSunAnchor(key,matrix,points[2],halfSpan))points[1]=points[2]=points[0];
+    return true;
 }
 } // namespace ovl

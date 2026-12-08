@@ -219,7 +219,18 @@ int main()
 		LightVector uvz{};
 		Check(ProjectOutdoorSunAnchor(key,m,uvz),"world eye is projected into the near cascade");
 		CheckNear(uvz[0],.47f,1e-6f,"near anchor uses twelve units along camera forward");
-		m[3][0]=1.f;
+		OutdoorSunProbes probes{};
+		Check(ProjectOutdoorSunProbes(key,m,probes) && probes[0]==uvz,"three taps retain the scalar center");
+		CheckNear(probes[1][2],.29f,1e-6f,"left probe follows negative camera right");
+		CheckNear(probes[2][2],.51f,1e-6f,"right probe follows positive camera right");
+		auto turned=key;turned.rows={{{1,0,0},{0,-1,0},{0,0,-1}}};
+		OutdoorSunProbes reversed{};
+		Check(ProjectOutdoorSunProbes(turned,m,reversed) && reversed[1]==probes[2] && reversed[2]==probes[1],
+			"side ordering follows view, not atlas coordinates");
+		m[3][2]=.66f;
+		Check(ProjectOutdoorSunProbes(key,m,probes) && probes[1]==probes[0] && probes[2]==probes[0],
+			"one out-of-bounds side collapses the entire span to center");
+		m[3][2]=.1f;m[3][0]=1.f;
 		Check(!ProjectOutdoorSunAnchor(key,m,uvz),"out-of-cascade coordinate is rejected, not clamped");
 		m[3][0]=.25f;m[3][3]=.5f;
 		Check(!ProjectOutdoorSunAnchor(key,m,uvz),"unexpected projective matrix is rejected");

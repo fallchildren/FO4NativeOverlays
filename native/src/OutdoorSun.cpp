@@ -37,7 +37,7 @@ template<std::size_t N> bool Fingerprint(const void* ptr,std::size_t offset,cons
 }
 struct Anchor {
     OutdoorSunFrame key;
-    LightVector uvz;
+    OutdoorSunProbes probes;
     const void* renderer{};
     unsigned slot{},slice{};
 };
@@ -70,7 +70,7 @@ bool ReadAnchor(void* pass,ID3D11DeviceContext* context,Anchor& out) noexcept {
         if(!ReadAt(light,0x190,mapCount) || mapCount!=2 || !ReadAt(light,0x1a8,size) || size!=mapCount ||
             !ReadAt(light,0x198,maps) || !ReadAt(light,0x250,splits) ||
             !FiniteRange(splits,2,13.f,1e6f) || splits[1]<=splits[0] || !ReadAt(maps,0,matrix) ||
-            !ProjectOutdoorSunAnchor(out.key,matrix,out.uvz) || !ReadAt(maps,0x50,target) || target!=6 ||
+            !ProjectOutdoorSunProbes(out.key,matrix,out.probes) || !ReadAt(maps,0x50,target) || target!=6 ||
             !ReadAt(maps,0x54,out.slice) || out.slice!=0)return false;
         const auto* manager=RE::BSGraphics::RenderTargetManager::GetSingleton();
         const auto* renderer=RE::BSGraphics::GetRendererData();
@@ -104,15 +104,26 @@ constexpr char sampleShader[]=R"hlsl(
 Texture2DArray<float> shadowDepth : register(t0);
 SamplerComparisonState shadowCompare : register(s0);
 RWStructuredBuffer<float> visibility : register(u0);
-cbuffer Anchor : register(b0) { float4 uvzs; }
+cbuffer Anchors : register(b0) { float4 points[3]; }
+bool usable(float4 p,float2 margin,uint count) {
+    return p.w<count && all(p.xy>=margin) && all(p.xy<=1.-margin);
+}
+float sampleVisibility(float4 p) {
+    return shadowDepth.SampleCmpLevelZero(shadowCompare,float3(p.xy,p.w),p.z);
+}
 [numthreads(1,1,1)] void main() {
     uint w,h,n; shadowDepth.GetDimensions(w,h,n);
     float2 margin=1./max(float2(w,h),1.);
-    // Unknown means keep the existing sun, never manufacture a blocker.
-    if (!w || !h || uvzs.w>=n || any(uvzs.xy<margin) || any(uvzs.xy>1.-margin)) {
-        visibility[0]=1.;return;
+    // Missing center keeps the previous unshadowed response. A partial
+    // span is also ambiguous: both sides then use the measured center.
+    float center=1., left=1., right=1.;
+    if (w && h && usable(points[0],margin,n)) {
+        center=sampleVisibility(points[0]);left=right=center;
+        if (usable(points[1],margin,n) && usable(points[2],margin,n)) {
+            left=sampleVisibility(points[1]);right=sampleVisibility(points[2]);
+        }
     }
-    visibility[0]=shadowDepth.SampleCmpLevelZero(shadowCompare,float3(uvzs.xy,uvzs.w),uvzs.z);
+    visibility[0]=center;visibility[1]=left;visibility[2]=right;
 })hlsl";
 
 bool MakeResources(GpuState& state) noexcept {
@@ -124,14 +135,14 @@ bool MakeResources(GpuState& state) noexcept {
     ComPtr<ID3DBlob> code;
     if(FAILED(D3DCompile(sampleShader,sizeof(sampleShader)-1,"OutdoorSun",nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr)) ||
         FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&state.shader)))return false;
-    D3D11_BUFFER_DESC b{};b.ByteWidth=16;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_BUFFER_DESC b{};b.ByteWidth=3*16;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     if(FAILED(device->CreateBuffer(&b,nullptr,&state.constants)))return false;
-    b.ByteWidth=sizeof(float);b.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
+    b.ByteWidth=3*sizeof(float);b.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
     b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;b.StructureByteStride=sizeof(float);
     ComPtr<ID3D11Buffer> result;
     if(FAILED(device->CreateBuffer(&b,nullptr,&result)))return false;
-    D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=1;
-    D3D11_SHADER_RESOURCE_VIEW_DESC s{};s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;s.Buffer.NumElements=1;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=3;
+    D3D11_SHADER_RESOURCE_VIEW_DESC s{};s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;s.Buffer.NumElements=3;
     return SUCCEEDED(device->CreateUnorderedAccessView(result.Get(),&u,&state.output)) &&
         SUCCEEDED(device->CreateShaderResourceView(result.Get(),&s,&state.visibility));
 }
@@ -149,7 +160,11 @@ void Dispatch(const Anchor& source,unsigned slice,ID3D11ShaderResourceView* view
     ComPtr<ID3D11Buffer> oldCB;UINT first{},num{};
     if(gpu.rangedContext)gpu.rangedContext->CSGetConstantBuffers1(0,1,&oldCB,&first,&num);
     else ctx->CSGetConstantBuffers(0,1,&oldCB);
-    const float params[]{source.uvz[0],source.uvz[1],source.uvz[2],float(slice)};
+    float params[3][4]{};
+    for(unsigned i=0;i<source.probes.size();++i) {
+        std::copy(source.probes[i].begin(),source.probes[i].end(),params[i]);
+        params[i][3]=float(slice);
+    }
     auto* cb=gpu.constants.Get();auto* uav=gpu.output.Get(); constexpr UINT keep=~0u;
     ctx->UpdateSubresource(cb,0,nullptr,params,0,0);
     ctx->CSSetShader(gpu.shader.Get(),nullptr,0);

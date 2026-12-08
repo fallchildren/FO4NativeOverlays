@@ -41,14 +41,16 @@ room visible through a portal. Full world/helmet occlusion is not reconstructed.
 Camera and per-layer view rays affect response; see [projection](view-projection.md).
 
 On verified Fallout 4 1.11.240 outdoor frames, the direct sun also uses the
-stock near shadow cascade. A single GPU sample near the eye is shared by the
-visor materials. It is taken during the sun draw, before that depth target can
-change, and consumed only by the matching scene, camera, light and frame.
-This dims the direct sun highlights and diffuse light together, without
-changing ambient, local lights, glass or the game's own shadows. It is a
-visor-wide visibility estimate, not a projected world-shadow edge on each
-pixel. Unsupported shadow layouts and missing or ambiguous samples keep the
-previous sun response; there is no delayed shadow carried between scenes.
+stock near shadow cascade. Three GPU samples span a small area near the eye
+(center, left, right). They are taken during the sun draw, before that depth
+target can change, and consumed only by the matching scene, camera, light and
+frame. The overlay smoothly blends the samples in camera space so one side can
+brighten before the other, without swapping artwork or projecting a sharp world
+edge onto individual pixels. Only direct sunlight (diffuse and specular) is
+attenuated. Ambient, local lights, glass and the game's own shadows are unchanged.
+If either side is outside the covered map area, the entire visor uses the center
+sample. Missing or ambiguous center samples and unsupported layouts keep the
+previous sun response. No shadow state is carried across frames or scenes.
 
 A small angular spread softens the visor’s authored self-shadow edges from
 engine local lights. Height-field visibility affects direct lighting only; see

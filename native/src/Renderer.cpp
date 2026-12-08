@@ -2191,7 +2191,7 @@ namespace ovl
 				layer.definition.lighting && !isGlass && layer.normalMap) {
 				environmentApplied=BuildEnvironmentConstants(_environmentLighting,envNow,environmentCaptureFrame,
 					_engineAmbientGain,specularAuthored,envConstants);
-				if(environmentApplied && sunVisibility && envConstants.control[2]>.5f)envConstants.sunColor[3]=1.f;
+				if(environmentApplied && sunVisibility && envConstants.control[2]>.5f)envConstants.sunColor[3]=2.f; // center + left/right
 			}
 			const float manualGain[3]{_ambient[0].value,_ambient[1].value,_ambient[2].value};
 			ConfigureMaterialLighting(constants,manualGain,overlay.ambientOverride);

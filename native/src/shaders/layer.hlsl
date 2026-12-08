@@ -86,7 +86,7 @@ cbuffer Environment : register(b1)
 	float4 envAmbient[3];      // pow(max(dot(xyz, Nworld) + w, 0), 2.2)
 	float4 envViewToWorld[3];  // camera right, up, toward viewer
 	float4 envSunDirection;    // view space, toward the sun
-	float4 envSunColor;        // linear rgb, decoded engine diffuse * dimmer
+	float4 envSunColor;        // linear rgb; w: 0 unbound, 1 center-only, 2 center/left/right
 	float4 envLightPosition[4];// view space xyz, radius w
 	float4 envLightColor[4];   // linear rgb, specular weight w
 	float4 envLightFalloff[4]; // native constant, scalar, exponent
@@ -143,7 +143,19 @@ Texture2D    layer  : register(t0);
 Texture2D    normalMap : register(t1); // glass: Toadstorm droplets data; other layers: normal map
 Texture2D    sceneColour : register(t3); // private copy of current pre-HUD composition
 Texture2D    nightVisionEmission : register(t5); // owner-local masked NV field, mip6=2x1
-StructuredBuffer<float> outdoorSunVisibility : register(t6); // same-frame scalar from the stock sun pass
+#if !defined(NATIVE_OVERLAYS_MATERIAL_ONLY)
+StructuredBuffer<float> outdoorSunVisibility : register(t6); // same-frame center, left, right from stock sun depth
+
+float OutdoorSunAt(float clipX) {
+	if (envSunColor.w < 0.5) return 1.0;
+	float center = outdoorSunVisibility[0];
+	if (envSunColor.w < 1.5) return center; // scalar producer from an earlier DLL
+	// Use camera clip X: material atlas layout, gait and crop do not move
+	// the shadow basis. Both halves meet with zero slope at their join.
+	float side = outdoorSunVisibility[clipX < 0.0 ? 1 : 2];
+	return lerp(center,side,smoothstep(0.0,0.70,abs(clipX)));
+}
+#endif
 TextureCube  steelEnvironment : register(t4); // optional shared linear HDR cube, mean luminance 1
 Texture2D    materialMap : register(t2); // glass: rivulets; material: specular strength/smoothness/environment mask/ambient visibility
 SamplerState sample : register(s0);
@@ -1008,7 +1020,7 @@ float4 PSMain(VSOut i) : SV_TARGET
 			if (envControl.z > 0.5)
 				AccumulateMaterialDirect(uv, base, n, view, smoothness, environmentMask, specularWeight,
 					normalize(envSunDirection.xyz), envSunColor.rgb * MaterialDiagnosticSource(debugSource, 3) *
-					(envSunColor.w > 0.5 ? outdoorSunVisibility[0] : 1.0), 0.0,
+					OutdoorSunAt(i.viewClip.x), 0.0,
 					splitDiffuse, linearColour, direct, directDiffuse);
 			[unroll] for (uint li = 0; li < 4; ++li) {
 				if (li >= (uint)envControl.y) break;
