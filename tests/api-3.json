@@ -78,6 +78,76 @@
       }
     ]
   },
+  "SetInstanceIntent": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "askey",
+        "default": null
+      },
+      {
+        "type": "bool",
+        "name": "abvalue",
+        "default": null
+      }
+    ]
+  },
+  "SetInstanceNumber": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "askey",
+        "default": null
+      },
+      {
+        "type": "float",
+        "name": "afvalue",
+        "default": null
+      }
+    ]
+  },
+  "ClearInstanceIntent": {
+    "return": "bool",
+    "parameters": [
+      {
+        "type": "string",
+        "name": "asowner",
+        "default": null
+      },
+      {
+        "type": "int",
+        "name": "aihandle",
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "askey",
+        "default": null
+      }
+    ]
+  },
   "SetInstanceBreathEnabled": {
     "return": "bool",
     "parameters": [

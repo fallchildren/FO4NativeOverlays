@@ -1,8 +1,7 @@
-# NV-driven interior glow (development prototype)
+# NV-driven interior glow
 
-This is a working-tree extension after the 2.0.0 release, not functionality
-provided by the published 2.0.0 DLL. Use a matching DLL, shader and definition.
-It is **illumination from an approximate near-eye emitter**, not screen bloom,
+NativeOverlays 3.x can add colour bleed to eligible visor materials on the
+validated stock NV path. Use a matching DLL, shader and definition. It is **illumination from an approximate near-eye emitter**, not screen bloom,
 full-artwork NV grading or physical bounced light from a reconstructed helmet.
 No Papyrus/API change or material-channel conversion is required.
 
@@ -129,8 +128,7 @@ true finite-area highlights are not implemented.
 
 ## Controlled NV comparison
 
-The working-tree repair adds an owner-scoped `nvGlow` switch to the existing
-hot-reloaded `material-debug.json`. It is independent of `enabled`: leave material
+The hot-reloaded `material-debug.json` provides an owner-scoped `nvGlow` switch. It is independent of `enabled`: leave material
 diagnostic shading disabled for the comparison.
 
 ```json

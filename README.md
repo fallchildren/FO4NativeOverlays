@@ -42,10 +42,10 @@ Start with the **[documentation index](docs/README.md)**:
 - [One-shot scene study](docs/scene-study.md) — explicitly armed developer
   capture of the real background, foreground colour and shader alpha.
 
-Version 2.0 changes material-channel semantics: material red is specular strength,
-green is smoothness, blue masks environment reflection and alpha is ambient
-visibility. Convert material maps authored for the 1.x roughness/metallic
-interpretation before upgrading.
+**Use NativeOverlays 3.x; 3.1.0 is the recommended release.** On Fallout 4
+1.11.240, material-lit overlays can respond to eligible room lights and blend
+direct sunlight across an outdoor shadow edge. Use the DLL, shader and Papyrus
+API from the same package.
 
 The API declaration is [`Scripts/Source/NativeOverlays.psc`](scripts/Source/NativeOverlays.psc)
 in the runtime download. There is no ESP/ESL requirement from the framework.
@@ -54,7 +54,7 @@ in the runtime download. There is no ESP/ESL requirement from the framework.
 
 For maintainers: the release workflow takes Nexus changelog text from the
 **annotated release tag**, not from a commit message. After committing a clean
-release state, use `git tag -a 2.0.0` and write user-facing release notes in the
+release state, use `git tag -a <version>` and write user-facing release notes in the
 editor, or supply them with `-F <notes-file>`. The entire annotation is used,
 with line breaks preserved; tagger details and signatures are excluded.
 Lightweight tags and empty annotations fail before upload.

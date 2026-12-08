@@ -31,7 +31,7 @@ environment mask. This is a material renderer using engine lighting inputs, not
 a native world-mesh rendering pass or a complete BGSM loader.
 
 The renderer combines authored lighting, eligible engine sun/local lights and
-ambient inputs. At most four eligible local lights are retained. On the verified
+ambient inputs. At most four eligible local lights are retained. In 3.1.0 on the verified
 1.11.240 runtime, room-scoped unshadowed point and box lights can qualify via an
 explicit match to the current main-camera room. Boxes also require the eye to
 be inside their oriented volume. Both use the same direct material response and
@@ -40,7 +40,7 @@ Unknown room context excludes room-scoped lights rather than admitting every
 room visible through a portal. Full world/helmet occlusion is not reconstructed.
 Camera and per-layer view rays affect response; see [projection](view-projection.md).
 
-On verified Fallout 4 1.11.240 outdoor frames, the direct sun also uses the
+In 3.1.0, on verified Fallout 4 1.11.240 outdoor frames, the direct sun also uses the
 stock near shadow cascade. Three GPU samples span a small area near the eye
 (center, left, right). They are taken during the sun draw, before that depth
 target can change, and consumed only by the matching scene, camera, light and
@@ -56,9 +56,9 @@ A small angular spread softens the visor’s authored self-shadow edges from
 engine local lights. Height-field visibility affects direct lighting only; see
 [height shadows](height-shadows.md). Glass retains its separate optical path.
 
-## NV interior glow prototype
+## NV interior glow
 
-An optional post-2.0.0 extension adds diffuse-dominant illumination driven by the
+An optional effect adds diffuse-dominant illumination driven by the
 NV image to selected structural layers. It uses existing material channels and
 normals; it is not artwork grading or a replacement for the authored cubemap.
 See [NV interior glow](night-vision-glow.md) for opt-in settings and limits.
@@ -78,8 +78,8 @@ not measured illumination and should not be used to diagnose light direction.
 
 ## Boundaries
 
-Material ABI3 does not change the Papyrus API or constant-buffer sizes. It does
-change material-channel semantics. Do not mix a2.x shader with1.x material maps.
+Use the material ABI 3 channel layout above and install the matching framework
+DLL and shader together. Internal constant-buffer layouts are not a public API.
 Required resources are prepared and committed atomically. Pipeline retries occur
 when relevant inputs change, rather than repeatedly compiling a failed source.
 

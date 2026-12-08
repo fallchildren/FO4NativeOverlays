@@ -30,7 +30,7 @@ class DocumentationTests(unittest.TestCase):
 
     def test_reference_lists_all_public_functions(self):
         reference = (ROOT / 'docs/api.md').read_text()
-        for name in json.loads((ROOT / 'docs/api-v1.json').read_text()):
+        for name in json.loads((ROOT / 'tests/api-3.json').read_text()):
             with self.subTest(function=name): self.assertIn('`' + name + '(', reference)
 
 

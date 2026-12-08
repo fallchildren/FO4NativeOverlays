@@ -1,6 +1,7 @@
 # NativeOverlays — documentation for mod authors
 
-These pages describe using NativeOverlays from an independent Fallout 4 mod.
+These pages cover NativeOverlays 3.x for independent Fallout 4 mods. Use 3.1.0
+or later for the room and outdoor sunlight response.
 The framework supplies rendering and native sampling; your mod supplies its
 content and gameplay policy.
 
@@ -9,7 +10,7 @@ content and gameplay policy.
 1. [Integration](integration.md): dependency/version guard, script header,
    instance creation and recreation after loading.
 2. [Overlay format](overlay-format.md): schema-1 JSON and DDS layer definitions.
-3. [Papyrus API](api.md): the complete 28-function contract.
+3. [Papyrus API](api.md): the complete 31-function contract.
 4. [Materials and lighting](materials.md): texture channels, material ABI3 and
    engine-lighting limits.
 
@@ -17,6 +18,7 @@ content and gameplay policy.
 
 | Reference | Covers |
 | --- | --- |
+| [Triggers and intents](overlay-architecture.md) | Camera/menu gating, script-reported equipment and shared feature assets |
 | [Instances](instances.md) | Ownership, lifetime, draw order and definition replacement |
 | [Materials and lighting](materials.md) | Normal/material channels, lighting and reflections |
 | [World and material lighting](world-material-lighting.md) | Engine ambient/direct capture and reflection limits |
@@ -29,17 +31,15 @@ content and gameplay policy.
 | [Transitions](transitions.md) | Instance fades and caller-managed release/cross-fades |
 | [Textures and resources](resources.md) | DDS bounds, readiness, cache/reload semantics and errors |
 | [Automatic night vision](night-vision.md) | Supported sources and additional exact identities |
-| [NV interior glow prototype](night-vision-glow.md) | Opt-in NV-driven material illumination, not bloom |
+| [NV interior glow](night-vision-glow.md) | Opt-in NV-driven material illumination, not bloom |
 | [Runtime settings](settings.md) | Startup settings, defaults and diagnostics |
 
 The authoritative typed declarations are in
-[`NativeOverlays.psc`](../scripts/Source/NativeOverlays.psc). The machine-readable
-[`api-v1.json`](api-v1.json) records function signatures/defaults; it is not a
-separate runtime version or capability API.
+[`NativeOverlays.psc`](../scripts/Source/NativeOverlays.psc).
 
 ## Compatibility and scope
 
-The 2.0.0 release uses definition schema 1, settings schema 1 and material ABI3. Check the
+3.x uses definition schema 1, settings schema 1 and material ABI 3. Check the
 plugin version through F4SE before any framework call, as shown in the
 [integration guide](integration.md). A successful request is not GPU readiness.
 

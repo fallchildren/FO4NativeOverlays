@@ -1,6 +1,6 @@
 # Development material-lighting diagnostics
 
-These developer views require a matching NativeOverlays 2.x DLL and shader.
+These developer views require a matching NativeOverlays 3.x DLL and shader.
 No Papyrus/PEX or preset change is required to enable them. They use normal
 material ABI3 and do not change glass ABI3.
 
@@ -73,15 +73,12 @@ replaces normals with (0,0,1); `neutralAlbedo` uses linear RGB .18; `unoccluded`
 forces ambient visibility to one. `neutralActorGain` bypasses only the actor
 scalar for affected surfaces, retaining the shared manual RGB gain. That permits
 a fallback-ambient comparison without silently changing the production model.
-In the world-lighting successor, fresh engine ambient/scene radiance already
-bypasses the actor scalar, so this flag should not change those contributions.
-The earlier diagnostic-v1 build did apply the scalar there; its archived captures
-and gain ratios remain historical evidence, not this successor's behavior.
+Fresh engine ambient/scene radiance already bypasses the actor scalar, so this
+flag should not change those contributions.
 
-## Isolating the NV glow prototype
+## Isolating NV glow
 
-These two views require the matching post-2.0.0 prototype DLL/shader; they are not
-supported by the published 2.0.0 release. They operate on normal-mapped material
+These two views operate on normal-mapped material
 layers of the selected owner, never the world-NV pass or viewing aperture.
 Use `source: "all"`; other source selections exclude this independent emitter.
 Both views preserve coverage and use diagnostic-only `exposureStops`.
@@ -134,52 +131,12 @@ budgeted, and disabling the diagnostic or resetting the field releases it. Pixel
 payload size is not a measurement of driver overhead. Routine rendering performs
 no such readback when the flag is absent or false.
 
-## World NV reference-tone trial
+## World NV grading
 
-The post-2.0.0 prototype additionally accepts `nvReferenceTone` (boolean, default
-false). Unlike material views, this explicitly changes the **world NV image**.
-It works with `enabled: false`; that flag disables material diagnostic views,
-not this independently requested tone profile. If `nvReferenceTone` is explicitly
-present, it overrides the matching owner's preset `nightVisionTone`; omission or
-invalid/missing control files leave the preset in charge. The approved consumer
-selects `nightVisionTone: "reference"` in its shipped definition, so normal installs
-need no diagnostic file. Set `nvReferenceTone: false` for a legacy-profile A/B.
+The supported path leaves grading to Fallout. `nvReferenceTone` is accepted for
+compatibility but does not change stock grading. See [stock NV](night-vision.md).
 
-```json
-{
-  "schemaVersion": 1,
-  "enabled": false,
-  "owner": "fcNCR.HelmetVisor",
-  "nvReferenceTone": true
-}
-```
-
-The profile is requested only while that owner has a visible, nonzero-opacity,
-ready glass overlay. An empty owner applies to any such overlay. It affects only
-a successful automatic replacement world pass; raw bootstrap, diagnostics that
-bypass grading, and the original engine fallback are not regraded. The log's
-`NV world tone` reports requested profile, pass mode and whether it was applied.
-
-This is a static visual approximation to a softer third-person reference, **not**
-an emulation of the engine HDR/exposure chain or a guaranteed screenshot match:
-
-- Preserve the existing low-light gain and evaluated brightness/saturation.
-- Reduce only contrast above 1 toward 1, by 60% at full tint activation.
-- Roll highlights above .8 through a bounded shoulder before tinting.
-- Apply evaluated tint in linear light rather than encoded RGB.
-- Recover dim nonzero samples with a black-preserving shadow toe.
-- Apply a static, hue-preserving display-luminance balance (`Y^0.35` at full
-  activation, multiplied into encoded RGB) to reduce the over-lifted middle
-  range. It fades to identity with activation; this is not temporal adaptation.
-
-Eye-adaptation timing/settings, source evaluation, helmet illumination, authored
-textures, material strength and HUD grading are unchanged. The illumination source
-continues using legacy transfer; its output is bit-identical when this selector
-alone changes in the synthetic GPU check. Neutral activation and NV-off preserve
-the legacy result. NV stays 64 bytes; Quad is now 288 bytes with the scene-visibility extension; the world
-copy uses a previously reserved grading component.
-
-### Explicit optical-only visibility probe (new diagnostic build)
+## Explicit optical-only visibility probe
 
 `nvHalationBoost: true` multiplies only optical halo strength by 16, with normal
 artwork left visible. Default false restores exact production strength. Like

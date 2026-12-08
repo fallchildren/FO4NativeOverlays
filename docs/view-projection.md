@@ -26,7 +26,7 @@ Projection transport is independent of whether the optional reflection texture
 fits, so losing that texture does not change direct highlights back to parallel.
 
 Normal-lit components carry internal material-lighting tag 2. Quad b0 remains
-288 bytes (including the scene-visibility extension), Environment b1 352 bytes, material ABI 2 and glass ABI 3. Glass/rain/NV
+288 bytes (including the scene-visibility extension), Environment b1 352 bytes, material ABI 3 and glass ABI 3. Glass/rain/NV
 functions are unchanged. Normals remain +X right/+Y up/+Z toward the viewer in
 camera axes, not a per-pixel tangent frame.
 

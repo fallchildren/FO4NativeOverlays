@@ -2,7 +2,8 @@
 
 ## Dependency and content layout
 
-Require the matching NativeOverlays runtime, F4SE and Address Library. The Windows
+Require NativeOverlays 3.x, its matching F4SE and Address Library. Recommend
+3.1.0 or later for the current room and outdoor sunlight response. The Windows
 DLL also uses the current Microsoft Visual C++ v14 x64 runtime (the game/Proton
 installation may already provide it). Import the runtime's `Scripts/Source/NativeOverlays.psc` when compiling your scripts; do not
 ship another copy of the framework DLL, shader or API PEX in your mod.
@@ -35,16 +36,17 @@ spellings already exist, reconcile them with your mod manager first; do not
 blindly delete a tree containing other mods. Preserve any separately supplied
 `nightvision_sources.txt` and intentional settings changes.
 
-To remove the framework, disable dependent mods first and remove only its eight
-archive files. Do not remove shared game `Scripts` or `F4SE/Plugins` directories,
+To remove the framework, disable dependent mods first, then disable its package
+or remove only the files supplied by the framework archive. Do not remove shared game `Scripts` or `F4SE/Plugins` directories,
 other plugins, consumer files, or a separately managed NV source list.
 
 ## Guard every entry point
 
 `NativeOverlays.GetVersion()` cannot safely detect a missing or older plugin.
 First call F4SE's `GetPluginVersion("NativeOverlays")`; absent returns -1.
-For the 28-function baseline with material ABI3, accept packed versions
-**>=33554432 and <67108864** (2.0.0.0 through compatible 3.x releases). See [version packing](api.md).
+For the 3.x baseline, accept packed versions **>=50331648 and <67108864**.
+Use **50397184** as the lower bound if your mod requires 3.1.0 specifically.
+See [version packing](api.md).
 
 The following belongs in a player `ReferenceAlias` script or an equivalent bridge
 that receives player-load events. Its `ApplyOverlayPolicy` entry point is called
@@ -58,7 +60,7 @@ Int Handle = 0
 
 Bool Function FrameworkAvailable()
     Int version = F4SE.GetPluginVersion("NativeOverlays")
-    Return version >= 33554432 && version < 67108864
+    Return version >= 50331648 && version < 67108864
 EndFunction
 
 Event OnPlayerLoadGame()

@@ -2,23 +2,13 @@
 
 ## Version and support boundary
 
-The **2.0.0 contract baseline** defines the 28-function interface below. The
-function signatures are unchanged from 1.0.0; material-channel semantics are not.
-`NativeOverlays.psc` is the declaration reference and
-[`api-v1.json`](api-v1.json) is the frozen signature/default baseline.
+**NativeOverlays 3.x** exposes the 31 functions below, uses definition and settings
+schema 1, and uses material ABI 3. Use the matching
+[`NativeOverlays.psc`](../scripts/Source/NativeOverlays.psc). If a feature requires
+a later 3.x release, check that minimum version explicitly. Do not infer feature
+support from ignored JSON properties.
 
-| Published runtime | Script contract | Overlay definitions | Runtime settings | Material ABI |
-| --- | --- | --- | --- | --- |
-| 1.0.0 | 28 functions below | Schema 1 | Settings schema 1 | 2 |
-| 2.0.0 | 28 functions below | Schema 1 | Settings schema 1 | 3 |
-
-Compatible later 2.x releases preserve this baseline, existing defaults and
-supported schema-1 semantics. Extensions should be additive and documented against
-the first release providing them; consumers requiring an extension check that
-higher minimum release. A breaking contract requires a new major compatibility
-boundary. Do not infer future feature support from ignored JSON properties.
-
-Only `GetVersion()` is added for discovery: no capability, API-version or
+`GetVersion()` is for discovery; there are no capability, API-version or
 schema-version getters. Published release documentation maps the single version
 to API/formats. `GetVersion()` returns the same build string used by plugin
 metadata; it is not a readiness query. Do not compare version strings
@@ -36,15 +26,15 @@ F4SE itself is a prerequisite. Its existing native function
 `F4SE.GetPluginVersion("NativeOverlays")` returns `-1` when the plugin is absent.
 It returns the **packed numeric plugin metadata version**, not our version string.
 For this plugin the layout is `(major << 24) | (minor << 16) | (patch << 4) | build`:
-2.0.0.0 is **33554432**, and 3.0.0.0 is **50331648**.
+3.0.0.0 is **50331648**, and 3.1.0.0 is **50397184**.
 
 ```papyrus
 Int installed = F4SE.GetPluginVersion("NativeOverlays")
-If installed < 33554432 || installed >= 67108864
+If installed < 50331648 || installed >= 67108864
     Debug.Trace("[ExampleMod] NativeOverlays missing or incompatible; skip overlays")
     Return
 EndIf
-; Only now is the 28-function baseline safe to call.
+; Only now call into the framework.
 Debug.Trace("[ExampleMod] NativeOverlays " + NativeOverlays.GetVersion())
 ```
 
@@ -109,6 +99,17 @@ Failure retains previous ready art, live owner/handle/order, permissions, curren
 fade and script overrides. Initial load has no old image to retain. Reload is not
 an automatic file watcher. See [detailed reload semantics](instances.md).
 
+### Declarative intents (3)
+
+| Function | Result/meaning |
+| --- | --- |
+| `SetInstanceIntent(owner, handle, key, value)` | Bool; reports a Boolean intent. `hidden` and `worn` are built in. |
+| `SetInstanceNumber(owner, handle, key, value)` | Bool; reports a finite number within the declared range. |
+| `ClearInstanceIntent(owner, handle, key)` | Bool; clears the reported value. |
+
+Unknown keys, wrong types and out-of-range values are rejected. Intents are
+session-local. See [trigger and intent rules](overlay-architecture.md).
+
 ### Appearance and permissions (8)
 
 | Function | Result/meaning |
@@ -123,7 +124,7 @@ an automatic file watcher. See [detailed reload semantics](instances.md).
 | `RestartInstanceTimeline(owner, handle, layer)` | Bool; resets time for a valid zero-based layer index. |
 
 Explicit rig/auto-light overrides survive definition reload; there is no override-
-clear function in V1. Recreate the instance to return entirely to definition defaults.
+clear function for these rig settings. Recreate the instance to return entirely to definition defaults.
 Invalid slots/layers/handles are rejected. Use finite values; individual scalar
 controls may clamp/normalize rather than fail. No per-frame Papyrus animation,
 weather timers or engine equipment resolver is required.

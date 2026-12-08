@@ -67,11 +67,10 @@ from render-thread setup in milliseconds. Compilation off-thread removes one
 known synchronous stall, not all possible loading cost: driver object creation,
 the environment cube and indivisible DDS uploads can still take time.
 
-### Persistent shader bytecode cache (development build)
+### Persistent shader bytecode cache
 
-The current working-tree backend caches successful DXBC under
-`Data/ShaderCache/NativeOverlays`. This is a post-2.0.0 development feature, not
-functionality in the published 2.0.0 DLL. Lookup, hashing, reflection, misses and
+The renderer caches successful DXBC under `Data/ShaderCache/NativeOverlays`.
+Lookup, hashing, reflection, misses and
 writes all run on the existing CPU worker, never the rendering hook. First
 compilation and D3D/driver object creation still cost time; a warm cache does not
 promise an instant overlay.

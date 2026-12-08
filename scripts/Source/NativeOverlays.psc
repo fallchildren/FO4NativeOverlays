@@ -1,6 +1,6 @@
 ; NativeOverlays: owned-instance public contract (31 functions).
 ; Requires F4SE. Before ANY call here, check F4SE.GetPluginVersion("NativeOverlays"):
-; compatible baseline is packed 1.0.0.0 = 16777216; reject missing/older DLLs.
+; supported 3.x range is >= 50331648 and < 67108864. For 3.1.0 use >= 50397184.
 ; See docs/api.md and docs/integration.md.
 ; Papyrus owns equipment/menu/camera policy. No automatic-NV scripting API.
 Scriptname NativeOverlays Native Hidden

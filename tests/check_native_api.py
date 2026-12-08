@@ -65,7 +65,7 @@ def check(source, cpp, previous=None, contract=None):
     if contract:
         for name, signature in json.loads(contract.read_text()).items():
             if declared.get(name) != signature:
-                raise ValueError(f'frozen V1 API changed: {name}')
+                raise ValueError(f'frozen 3.x API changed: {name}')
         retired_names = {name.lower() for name in REMOVED_DEVELOPMENT_API}
         retired = {name for name in declared if name.lower() in retired_names}
         if retired:
@@ -81,14 +81,14 @@ def main():
     parser.add_argument('--source', type=Path, default=Path('scripts/Source/NativeOverlays.psc'))
     parser.add_argument('--cpp', type=Path, default=Path('native/src/Papyrus.cpp'))
     parser.add_argument('--previous', type=Path)
-    parser.add_argument('--contract', type=Path, default=Path('docs/api-v1.json'))
+    parser.add_argument('--contract', type=Path, default=Path('tests/api-3.json'))
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     api = check(args.source, args.cpp, args.previous, args.contract)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(api, indent=2) + '\n')
-    print(f'OK: {len(api)} native bindings match declaration types/order; frozen V1 contract preserved' + ('; previous API preserved' if args.previous else ''))
+    print(f'OK: {len(api)} native bindings match declaration types/order; frozen 3.x contract preserved' + ('; previous API preserved' if args.previous else ''))
 
 
 if __name__ == '__main__':

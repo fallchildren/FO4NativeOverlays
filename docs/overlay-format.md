@@ -3,7 +3,7 @@
 One JSON file per overlay, anywhere under `Data/NativeOverlays/`. Files are
 plain JSON with optional `//` line comments. Trailing commas are **not** allowed.
 
-This is the **schema-1 contract for NativeOverlays 2.0.0**. See the [public API/compatibility contract](api.md).
+This is the **schema-1 contract for NativeOverlays 3.x**. See the [public API/compatibility contract](api.md).
 Unknown top-level keys are ignored, but are not evidence that newer semantics
 are supported. Optional `"schemaVersion": 1` declares the supported schema;
 omission also means 1. Explicit unknown versions and malformed version types are
@@ -84,40 +84,38 @@ layers and static normal-lit blood retain their existing resource bindings.
 Mapped runs taper earlier than static residue. Existing engine gating remains;
 this is coloured coverage, not refraction or transport of conserved fluid.
 
-`impactStamps` (default false, unreleased development extension) requires flow,
+`impactStamps` (default false) requires flow,
 flowMap and flowMask, excludes varyPlacement, and expects matching 2x2 shape/wet
 atlases. The new physical-player-hit source creates at most two independent marks
 with 30-second lifetimes; oldest replacement and a half-layer opacity budget bound
 accumulation. Existing marks do not jitter. This approximates a bloody physical
 hit; it is not a native screen-splatter notification. No engine objects are
 retained and no global effect containers are scanned. Save/load clears transient
-marks. Use the matching newer DLL; published 2.0.0 does not implement this mode.
+marks.
 
 ## `trigger`
 
-Declarative gating, evaluated natively every frame. Mutually exclusive with the
-legacy `when` block; supplying both is rejected.
+Declarative gating, evaluated natively every frame. Use either `trigger` or
+`when`; a supplied `trigger` takes precedence.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `showWhen` | `[]` | Predicates that must **all** hold for the overlay to be visible. Empty means "no opinion". |
+| `showWhen` | `[]` | All listed menus must be open; any listed camera mode can satisfy the camera rule. Empty imposes no extra restriction. |
 | `hideWhen` | `[]` | Predicates that hide the overlay when **any** holds. |
 | `worn` | — | `{ "slots": [..], "forms": [..], "keyword": ".." }`, at least one field. |
 | `autoStart` | `false` | Reserved: accepted, but native code does not create instances yet. |
-| `fade.in` | `0` | Seconds. Native linear fade when the overlay becomes visible. |
+| `fade.in` | `0` | Native fade-in duration in seconds (0..5); 0 uses the default 0.2 s where a fade applies. |
 | `fade.out` | `0` | Accepted and validated, currently has no effect: hiding is immediate by design. |
 
-Predicates are `<camera>:<value>` (`firstPerson`, `thirdPerson`), `worn`,
-`notWorn`, `menu:<name>` or `notMenu:<name>`. Menu names are the engine's own
-strings (`PipboyMenu`, `DialogueMenu`, `TerminalMenu`, `WorkshopMenu`,
-`ExamineMenu`, `ScopeMenu`, `Console`, ...); an unknown name is a load error
-rather than a rule that never fires. Compilation starts closed, so a definition
-that declares a camera it cannot observe stays hidden instead of assuming it.
+Predicates are `camera:firstPerson`, `camera:thirdPerson` or `menu:<name>`.
+Accepted menus are `PipboyMenu`, `ScopeMenu`, `TerminalMenu`, `DialogueMenu`,
+`WorkshopMenu`, `ExamineMenu`, `ContainerMenu`, `LockpickingMenu`, `HackingMenu`
+and `LooksMenu`. Unknown predicates or menu names are load errors.
 
-`worn` is a **contract with your own script**: native code consumes only the
-boolean your script reports through `SetInstanceIntent("worn", true|false)`. It
-does not inspect equipment, so listing `slots`/`forms`/`keyword` documents intent
-and nothing else. Before the first report the overlay stays hidden.
+`worn` is a **contract with your own script**, not a predicate string. Report
+current equipment with `SetInstanceIntent(owner, handle, "worn", isWorn)` before
+showing the instance. Native code does not perform the equipment check. See
+[reporting intent](overlay-architecture.md#reporting-intent) for initial state.
 
 ## `features`
 
@@ -134,18 +132,19 @@ textures: the release does not provide default breath film or blood atlases.
 }
 ```
 
-Blocks are folded into the layers that implement each feature, so per-layer
-tuning still wins where it exists.
+Blocks are folded into layers that already implement each feature. Root
+settings can cap or modify per-layer settings, such as scaling rain strength.
 
 ## `intentKeys`
 
 Declares the keys your script may set:
 
 ```json
-"intentKeys": { "charge": { "type": "number", "min": 0, "max": 1 } }
+"intentKeys": { "charge": { "type": "number", "range": [0, 1] } }
 ```
 
-`type` is `bool` or `number`; numeric keys require a finite, increasing `min`/`max`.
+`type` is `bool` or `number`. A supplied `range` must contain two finite,
+increasing numbers; if omitted the range is `[0, 1]`.
 `hidden` and `worn` are built in and cannot be redeclared. Calling `SetInstanceIntent`
 or `SetInstanceNumber` with an undeclared key, a wrong type or an out-of-range value
 returns false and changes nothing.
@@ -175,8 +174,8 @@ whole definition at runtime, which in game looks like a missing overlay.
 | `thirdPerson` | `false` | Show in third person. Normally you do not want this. |
 | `hideIn` | `[]` | Menu names that hide the overlay while open, e.g. `"pipboy"`, `"dialogue"`, `"terminal"`, `"console"`. |
 
-In the newer development build, `firstPerson`/`thirdPerson` are enforced at the
-native draw boundary as well as requested instance visibility. First-person-only
+`firstPerson`/`thirdPerson` are enforced at the native draw boundary as well as
+requested instance visibility. First-person-only
 artwork is hidden as soon as the engine camera is not state 0, including transition
 states; third-person-only artwork requires state 8. Enabling both leaves camera
 filtering unrestricted; disabling both hides it. Unavailable camera state fails
@@ -187,9 +186,9 @@ advance while its resources are not active. Repeated draw observations do not
 restart it. Both-camera definitions remain unrestricted without this extra fade.
 Explicit visibility/opacity still apply, and resources are not unloaded.
 
-`hideIn` remains metadata: the consumer's Papyrus script owns menu policy. The
-published 2.0.0 DLL did not enforce these camera fields natively. See
-[instances](instances.md) and the [integration guide](integration.md).
+`when.hideIn` is metadata; use `trigger.hideWhen` for supported native menu
+checks, or implement menu policy in Papyrus. See [instances](instances.md)
+and the [integration guide](integration.md).
 
 ## Stock NV visor composition
 
@@ -223,13 +222,11 @@ order, first entry at the back.
 | `scriptTint` | `false` | Ordinary layers multiply texture RGB by Papyrus RGB parameters; a `glass` aperture instead uses that colour as transmission hue. Alpha is independent. |
 | `oversized` | `true` | Pad the quad by the maximum motion offset so a shifting layer never exposes an edge. Turn off only for corner-pinned elements. |
 
-### Development extension: `nightVisionGlow`
+### `nightVisionGlow`
 
-A post-2.0.0 prototype adds an optional `nightVisionGlow` object on structural,
-normal-lit material layers. It requires the definition's first glass aperture;
-absence leaves the existing path unchanged. This is not supported by the
-published 2.0.0 DLL. See [NV interior glow](night-vision-glow.md) for validation,
-parameters, matching shader requirements and rendering limitations.
+An optional `nightVisionGlow` object adjusts stock-NV colour bleed on structural,
+normal-lit material layers on the validated visor path. See
+[NV interior glow](night-vision-glow.md) for parameters and limitations.
 
 ### Anchors
 
