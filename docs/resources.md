@@ -112,6 +112,13 @@ reservation. See [settings](settings.md). Shared views count once. LRU retention
 remains limited to 32 entries/128 MiB. These are format/mip estimates, not measured
 driver VRAM.
 
+In 3.1.1, if cache trimming is not enough for an upload, the renderer can reclaim
+textures from hidden owned overlays or ones with both opacity and its target
+at zero. It preserves their definitions, handles and permissions, and prepares
+their art again when shown. It does not reclaim visible or fading-in overlays,
+or owners with a replacement in progress. Camera/menu gating alone is not a
+reason to reclaim textures.
+
 Upload submission targets at most two creations, 8 MiB and 2 ms per pass. One
 indivisible upload may exceed a target to make progress; these are **not hard
 frame-time guarantees**. Scene copies/optical shading are additional work.

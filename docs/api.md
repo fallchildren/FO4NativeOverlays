@@ -84,7 +84,7 @@ signatures and Papyrus default arguments are in
 | --- | --- |
 | `CreateInstance(owner, path)` | Positive handle, zero on failure. Bounded synchronous initial definition read/parse; textures prepare later. Parse failures are logged; no valid handle exists to query on failure. |
 | `ReleaseInstance(owner, handle)` | Bool; immediately removes the instance and retires its work. Does not schedule a fade. |
-| `SetInstanceVisible(owner, handle, visible)` | Bool; changes only this instance. Hiding is immediate and retains resources/state. |
+| `SetInstanceVisible(owner, handle, visible)` | Bool; changes only this instance. Hiding is immediate and retains instance state. Since 3.1.1, the renderer can reclaim hidden textures under upload pressure and reload them on show. |
 | `FadeInstanceOpacity(owner, handle, target, seconds)` | Bool; real-time opacity 0..1. Nonpositive duration snaps; repeated target does not restart a fade. Does not toggle visibility/release the handle. |
 | `ReloadInstance(owner, handle, path="")` | Bool acceptance, not commit. Empty path retries the latest requested path. A newer request supersedes an older one. |
 

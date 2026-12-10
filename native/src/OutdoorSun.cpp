@@ -108,8 +108,29 @@ cbuffer Anchors : register(b0) { float4 points[3]; }
 bool usable(float4 p,float2 margin,uint count) {
     return p.w<count && all(p.xy>=margin) && all(p.xy<=1.-margin);
 }
-float sampleVisibility(float4 p) {
-    return shadowDepth.SampleCmpLevelZero(shadowCompare,float3(p.xy,p.w),p.z);
+float sampleVisibility(float4 p,float2 margin,uint count) {
+    float3 coord=float3(p.xy,p.w);
+#define TAP(x,y) shadowDepth.SampleCmpLevelZero(shadowCompare,coord,p.z,int2(x,y))
+    // Same-frame tent-like filtering for thin moving shadows. Keep the
+    // original receiver and stock comparison; shrink the footprint near
+    // the atlas edge instead of clamping or sampling over its boundary.
+    if (usable(p,4.*margin,count)) {
+#define ROW7(y) (TAP(-3,y)+6.*TAP(-2,y)+15.*TAP(-1,y)+20.*TAP(0,y)+15.*TAP(1,y)+6.*TAP(2,y)+TAP(3,y))
+        return (ROW7(-3)+6.*ROW7(-2)+15.*ROW7(-1)+20.*ROW7(0)
+            +15.*ROW7(1)+6.*ROW7(2)+ROW7(3))/4096.;
+#undef ROW7
+    }
+    if (usable(p,3.*margin,count)) {
+#define ROW5(y) (TAP(-2,y)+4.*TAP(-1,y)+6.*TAP(0,y)+4.*TAP(1,y)+TAP(2,y))
+        return (ROW5(-2)+4.*ROW5(-1)+6.*ROW5(0)+4.*ROW5(1)+ROW5(2))/256.;
+#undef ROW5
+    }
+    float base=shadowDepth.SampleCmpLevelZero(shadowCompare,coord,p.z);
+    if (!usable(p,2.*margin,count)) return base;
+    float axial=TAP(-1,0)+TAP(1,0)+TAP(0,-1)+TAP(0,1);
+    float diagonals=TAP(-1,-1)+TAP(-1,1)+TAP(1,-1)+TAP(1,1);
+#undef TAP
+    return (4.*base+2.*axial+diagonals)/16.;
 }
 [numthreads(1,1,1)] void main() {
     uint w,h,n; shadowDepth.GetDimensions(w,h,n);
@@ -118,9 +139,9 @@ float sampleVisibility(float4 p) {
     // span is also ambiguous: both sides then use the measured center.
     float center=1., left=1., right=1.;
     if (w && h && usable(points[0],margin,n)) {
-        center=sampleVisibility(points[0]);left=right=center;
+        center=sampleVisibility(points[0],margin,n);left=right=center;
         if (usable(points[1],margin,n) && usable(points[2],margin,n)) {
-            left=sampleVisibility(points[1]);right=sampleVisibility(points[2]);
+            left=sampleVisibility(points[1],margin,n);right=sampleVisibility(points[2],margin,n);
         }
     }
     visibility[0]=center;visibility[1]=left;visibility[2]=right;

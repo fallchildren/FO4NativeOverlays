@@ -25,9 +25,12 @@ match. Portal visibility alone is not enough. Local attenuation approximates
 near-eye illumination; it does not reconstruct each pixel's world position.
 
 On verified outdoor frames, 3.1.0 blends three samples of the stock near sun
-shadow cascade across the overlay. It attenuates only direct-sun diffuse and
-specular light. If either side sample is invalid, it uses the center; if the
-center is unavailable, the original direct sun response is retained. See
+shadow cascade across the overlay. In 3.1.1, each probe filters nearby depth
+comparisons to reduce shimmer from thin shadows such as tree branches. The filter
+uses only the current frame and narrows near cascade boundaries. It attenuates
+only direct-sun diffuse and specular light. If either side sample is invalid,
+it uses the center; if the center is unavailable, the original direct sun
+response is retained. See
 [materials](materials.md#lighting) for details.
 
 Optional directional visibility attenuates direct radiance. Its height-field and

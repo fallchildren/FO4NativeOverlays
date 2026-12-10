@@ -42,7 +42,7 @@ Start with the **[documentation index](docs/README.md)**:
 - [One-shot scene study](docs/scene-study.md) — explicitly armed developer
   capture of the real background, foreground colour and shader alpha.
 
-**Use NativeOverlays 3.1.0.** On Fallout 4
+**Use NativeOverlays 3.1.1.** On Fallout 4
 1.11.240, material-lit overlays can respond to eligible room lights and blend
 direct sunlight across an outdoor shadow edge. Use the DLL, shader and Papyrus
 API from the same package.
