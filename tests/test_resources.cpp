@@ -189,6 +189,60 @@ void AtomicSets()
 		  "completed set is idempotent on later frames");
 	layers.clear();
 	Check(!ovl::CommitPreparedTextures(layers), "empty set never activates an overlay");
+
+	struct Owner {
+		std::int32_t handle{};
+		bool visible{true}, active{true}, rain{true};
+		struct Opacity { float value{1.f}, target{1.f}; } opacity;
+		std::uint64_t definitionTicket{};
+		std::string reloadState{"idle"}, path{"committed.json"};
+		std::vector<Layer> layers{1};
+	};
+	std::array<Owner, 8> owners;
+	for (std::size_t i = 0; i < owners.size(); ++i) {
+		auto &o = owners[i];
+		o.handle = static_cast<std::int32_t>(i);
+		auto &l = o.layers.front();
+		l.texture = pointer(10); l.loaded = true;
+	}
+	owners[0].visible = false;              // legacy slot, not eligible
+	owners[1].visible = false;              // requester, do not invalidate its views
+	owners[2].opacity = {.1f, 0.f};          // still fading out and visible
+	owners[3].opacity = {0.f, 1.f};          // just starting its fade-in
+	owners[4].visible = false;
+	owners[4].reloadState = "preparing";    // protect a replacement's last-ready art
+	owners[5].visible = false;
+	owners[5].definitionTicket = 7;         // parser owns an in-flight request
+	owners[6].opacity = {0.f, 0.f};          // NCR after completed fade, still visible=true
+	owners[7].visible = false;              // another independent hidden overlay
+	auto &victim = owners[6].layers.front();
+	victim.normalMap = owners[1].layers.front().normalMap = pointer(42);
+	victim.materialMap = pointer(88);
+	victim.stagedFlow = pointer(24);
+	victim.stagedFlowMask = pointer(25);
+	victim.retry.Failed(1);
+	const std::weak_ptr<int> privateView = victim.materialMap;
+	const std::weak_ptr<int> sharedView = victim.normalMap;
+	std::vector<int> reclaimed;
+	bool fits = true;
+	const auto trim = [&](const Owner &o) { reclaimed.push_back(o.handle); fits = true; };
+	ovl::ReclaimHiddenOwnedTextures(owners, 1, [&] { return fits; }, trim);
+	Check(reclaimed.empty() && owners[6].active, "no eviction while budget fits");
+	fits = false;
+	ovl::ReclaimHiddenOwnedTextures(owners, 1, [&] { return fits; }, trim);
+	Check(reclaimed == std::vector<int>{6} && owners[7].active, "pressure evicts only enough deliberately hidden owners");
+	Check(privateView.expired() && !sharedView.expired(), "released views retain other owners' independent references");
+	Check(!owners[6].active && !victim.loaded && !victim.texture && !victim.stagedFlow && !victim.stagedFlowMask && victim.retry.Due(0),
+		  "eviction clears committed/staged resources and permits immediate re-preparation");
+	Check(owners[6].path == "committed.json" && owners[6].rain && owners[6].visible && owners[6].opacity.target == 0.f,
+		  "eviction preserves definition, permissions and visibility policy");
+	Check(!ovl::CommitPreparedTextures(owners[6].layers), "unprepared evicted art cannot draw");
+	owners[6].opacity = {0.f,1.f};
+	victim.stagedTexture = pointer(6); victim.loaded = true;
+	Check(ovl::CommitPreparedTextures(owners[6].layers) && *victim.texture == 6, "hidden owner can return via normal atomic preparation");
+	fits = false;
+	ovl::ReclaimHiddenOwnedTextures(owners, 6, [&] { return fits; }, trim);
+	Check(reclaimed == std::vector<int>{6,1} && victim.texture, "reverse transition restores one owner while making room from another");
 }
 void RealFiles()
 {

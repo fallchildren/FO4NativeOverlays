@@ -1139,6 +1139,11 @@ namespace ovl
 				const float alpha = !control ? 0 : overlay.handle == 0 ? _opacity : control->opacity.value;
 				if (!visible || alpha <= 0)
 				{
+					// An idle, deliberately hidden owner has no work until shown.
+					// SetInstanceVisible/FadeInstanceOpacity wake preparation again.
+					if (overlay.handle > 0 && control && control->reloadState == "idle" &&
+						ExplicitlyHiddenTextureOwner(visible, alpha, control->opacity.target))
+						continue;
 					for (const auto &l : overlay.layers)
 						pending |= !l.loaded && !l.retry.Exhausted();
 					continue;
@@ -1232,10 +1237,18 @@ namespace ovl
 								pending = true;
 								return false;
 							}
-							TrimTextureCache(static_cast<std::size_t>(prepared->info.gpuBytes));
-							if (ResidentTextureBytes() + prepared->info.gpuBytes > ResidentBudgetBytes())
+							const auto incoming = static_cast<std::size_t>(prepared->info.gpuBytes);
+							TrimTextureCache(incoming);
+							const auto fits = [&] { return ResidentTextureBytes() + incoming <= ResidentBudgetBytes(); };
+							const bool hasRoom = incoming <= ResidentBudgetBytes() &&
+								ReclaimHiddenOwnedTextures(_overlays, overlay.handle, fits, [&](const RenderOverlay &victim) {
+									TrimTextureCache(incoming);
+									REX::INFO("texture pressure: reclaimed hidden instance {} (owner '{}') for instance {}",
+										victim.handle, victim.owner, overlay.handle);
+								});
+							if (!hasRoom)
 							{
-								fail("resident texture limit (256 MiB): " + file);
+								fail("resident texture limit (" + std::to_string(ResidentBudgetBytes() / 1048576) + " MiB): " + file);
 								retire();
 								return false;
 							}

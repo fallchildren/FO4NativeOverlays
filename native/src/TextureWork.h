@@ -1,5 +1,5 @@
 #pragma once
-// CPU-only DDS preparation. No engine, D3D, Windows or renderer dependency.
+// DDS preparation and resource lifetime policy without engine or D3D dependencies.
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -174,6 +174,44 @@ template <class Layers> bool CommitPreparedTextures(Layers &layers)
 			l.flowMask = std::move(l.stagedFlowMask);
 		}
 	return true;
+}
+
+// Under pressure reclaim only deliberately hidden committed owners. A camera
+// predicate or menu hiding an otherwise visible instance is not permission to
+// discard it. Zero opacity at the start of a fade-in is not hidden either.
+inline bool ExplicitlyHiddenTextureOwner(bool visible, float opacity, float target) noexcept
+{
+	return !visible || (opacity == 0.f && target == 0.f);
+}
+
+template <class Overlays, class Fits, class Reclaimed>
+bool ReclaimHiddenOwnedTextures(Overlays &overlays, std::int32_t requester, Fits fits, Reclaimed reclaimed)
+{
+	if (fits()) return true;
+	for (auto &o : overlays)
+	{
+		if (o.handle <= 0 || o.handle == requester || o.definitionTicket || o.reloadState != "idle" ||
+			!ExplicitlyHiddenTextureOwner(o.visible, o.opacity.value, o.opacity.target))
+			continue;
+		bool any = false;
+		for (const auto &l : o.layers)
+			any |= bool(l.texture || l.normalMap || l.materialMap || l.flowMap || l.flowMask ||
+				l.stagedTexture || l.stagedNormal || l.stagedMaterial || l.stagedFlow || l.stagedFlowMask);
+		if (!any) continue;
+		for (auto &l : o.layers)
+		{
+			l.texture = nullptr; l.normalMap = nullptr; l.materialMap = nullptr;
+			l.flowMap = nullptr; l.flowMask = nullptr;
+			l.stagedTexture = nullptr; l.stagedNormal = nullptr; l.stagedMaterial = nullptr;
+			l.stagedFlow = nullptr; l.stagedFlowMask = nullptr;
+			l.loaded = false;
+			l.retry = {};
+		}
+		o.active = false;
+		reclaimed(o);
+		if (fits()) return true;
+	}
+	return false;
 }
 
 // Soft time/count/byte ceiling: one indivisible oversize upload may make
